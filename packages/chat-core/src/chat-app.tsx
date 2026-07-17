@@ -1,0 +1,373 @@
+"use client";
+
+import type { Interrupt, Message } from "@ag-ui/core";
+import type { Task } from "@introspection-sdk/types";
+import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Streamdown } from "streamdown";
+import { archiveTask, ensureIdentity, listTasks } from "./client";
+import { ChatSessionRegistry } from "./session-registry";
+import type { AgentChatSession } from "./session";
+import type { ChatSessionSnapshot, PublicRuntimeTarget } from "./types";
+
+export interface ChatAppProps {
+  mode: "chat" | "workspace";
+  targets: PublicRuntimeTarget[];
+  initialTaskId?: string;
+  initialTargetKey?: string;
+  title?: string;
+}
+
+const EMPTY_SNAPSHOT: ChatSessionSnapshot = {
+  taskId: null,
+  runId: null,
+  messages: [],
+  pendingInterrupts: [],
+  status: "idle",
+  error: null,
+  unread: false,
+};
+
+const ACTIVE_TASK_STATUSES = new Set(["pending", "queued", "scheduled", "running", "awaiting_user"]);
+
+function useSession(session: AgentChatSession | null): ChatSessionSnapshot {
+  return useSyncExternalStore(
+    session?.subscribe ?? (() => () => undefined),
+    session?.getSnapshot ?? (() => EMPTY_SNAPSHOT),
+    () => EMPTY_SNAPSHOT,
+  );
+}
+
+function messageText(message: Message): string {
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  return message.content
+    .filter((part) => part.type === "text")
+    .map((part) => "text" in part ? part.text : "")
+    .join("\n");
+}
+
+function RuntimeIcon({ icon, size = 17 }: { icon?: PublicRuntimeTarget["icon"]; size?: number }) {
+  if (icon === "code") return <Code2 size={size} />;
+  if (icon === "search") return <Search size={size} />;
+  if (icon === "sparkles") return <Sparkles size={size} />;
+  return <Bot size={size} />;
+}
+
+function StatusDot({ snapshot, taskStatus }: { snapshot?: ChatSessionSnapshot; taskStatus?: string }) {
+  const status = snapshot?.status ?? taskStatus;
+  if (["starting", "thinking", "streaming", "reconnecting", "pending", "queued", "scheduled", "running"].includes(status ?? "")) {
+    return <LoaderCircle aria-label="Running" className="status-running" size={13} />;
+  }
+  if (status === "awaiting_user") return <Circle aria-label="Needs input" className="status-input" fill="currentColor" size={9} />;
+  if (status === "error" || status === "failed") return <Circle aria-label="Failed" className="status-error" fill="currentColor" size={9} />;
+  if (snapshot?.unread) return <Circle aria-label="Completed" className="status-unread" fill="currentColor" size={9} />;
+  return null;
+}
+
+function ToolRows({ message }: { message: Message }) {
+  if (message.role !== "assistant" || !message.toolCalls?.length) return null;
+  return (
+    <div className="tool-rows">
+      {message.toolCalls.map((tool) => (
+        <div className="tool-row" key={tool.id}>
+          <Check size={13} />
+          <span>{tool.function.name.replaceAll("_", " ")}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MessageView({ message, streaming }: { message: Message; streaming: boolean }) {
+  if (message.role === "tool" || message.role === "system" || message.role === "developer") return null;
+  const text = messageText(message);
+  if (message.role === "user") {
+    return text ? <div className="user-message">{text}</div> : null;
+  }
+  if (message.role !== "assistant") return null;
+  return (
+    <div className="assistant-message">
+      {text ? (
+        <Streamdown controls={{ code: false }} isAnimating={false} mode={streaming ? "streaming" : "static"}>
+          {text}
+        </Streamdown>
+      ) : null}
+      <ToolRows message={message} />
+    </div>
+  );
+}
+
+function InterruptCard({ interrupt, onRespond }: {
+  interrupt: Interrupt;
+  onRespond: (response: { status: "resolved"; payload?: unknown } | { status: "cancelled" }) => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const isApproval = /approv|permission|confirm/i.test(interrupt.reason);
+  const payloadKey = (() => {
+    const properties = interrupt.responseSchema?.properties;
+    if (!properties || typeof properties !== "object") return null;
+    const keys = Object.keys(properties);
+    return keys.length === 1 ? keys[0] : null;
+  })();
+  const payload = (value: string | boolean) => ({ [payloadKey ?? (typeof value === "boolean" ? "approved" : "response")]: value });
+  return (
+    <section className="interrupt-card">
+      <div className="interrupt-heading">{isApproval ? "Approval required" : "The agent needs your input"}</div>
+      <p>{interrupt.message ?? interrupt.reason}</p>
+      {isApproval ? (
+        <div className="interrupt-actions">
+          <button className="button secondary" onClick={() => onRespond({ status: "cancelled" })}>Reject</button>
+          <button className="button primary" onClick={() => onRespond({ status: "resolved", payload: payload(true) })}>Approve</button>
+        </div>
+      ) : (
+        <form className="interrupt-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (answer.trim()) onRespond({ status: "resolved", payload: payload(answer.trim()) });
+        }}>
+          <textarea aria-label="Response" onChange={(event) => setAnswer(event.target.value)} placeholder="Type your response…" value={answer} />
+          <div className="interrupt-actions">
+            <button className="button secondary" onClick={() => onRespond({ status: "cancelled" })} type="button">Cancel</button>
+            <button className="button primary" disabled={!answer.trim()} type="submit">Continue</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+type InterruptResponse = { status: "resolved"; payload?: unknown } | { status: "cancelled" };
+
+function InterruptGroup({ interrupts, onRespond }: {
+  interrupts: Interrupt[];
+  onRespond: (responses: Record<string, InterruptResponse>) => void;
+}) {
+  const [responses, setResponses] = useState<Record<string, InterruptResponse>>({});
+  return <>{interrupts.map((interrupt) => responses[interrupt.id] ? (
+    <section className="interrupt-card" key={interrupt.id}><div className="interrupt-heading">Response ready</div><p>Complete the remaining requests to continue.</p></section>
+  ) : (
+    <InterruptCard interrupt={interrupt} key={interrupt.id} onRespond={(response) => {
+      const next = { ...responses, [interrupt.id]: response };
+      setResponses(next);
+      if (interrupts.every((item) => next[item.id])) onRespond(next);
+    }} />
+  ))}</>;
+}
+
+function ChatComposer({ disabled, running, onCancel, onSend }: {
+  disabled?: boolean;
+  running: boolean;
+  onCancel: () => void;
+  onSend: (value: string) => Promise<void>;
+}) {
+  const [value, setValue] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const prompt = value.trim();
+    if (!prompt || disabled || running) return;
+    setValue("");
+    try {
+      await onSend(prompt);
+    } catch {
+      setValue(prompt);
+    }
+  };
+  return (
+    <form className="composer" onSubmit={submit}>
+      <textarea
+        aria-label="Message"
+        disabled={disabled}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }}
+        placeholder="Ask anything…"
+        rows={3}
+        value={value}
+      />
+      <button aria-label={running ? "Stop" : "Send"} className="send-button" disabled={!running && (!value.trim() || disabled)} onClick={running ? (event) => { event.preventDefault(); onCancel(); } : undefined} type={running ? "button" : "submit"}>
+        {running ? <Square fill="currentColor" size={14} /> : <Send size={18} />}
+      </button>
+    </form>
+  );
+}
+
+function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = "Agent" }: ChatAppProps) {
+  const queryClient = useQueryClient();
+  const registryRef = useRef<ChatSessionRegistry | null>(null);
+  if (!registryRef.current) registryRef.current = new ChatSessionRegistry();
+  const registry = registryRef.current;
+  useSyncExternalStore(registry.subscribe, registry.getSnapshot, registry.getSnapshot);
+
+  const defaultTarget = targets.find((target) => target.key === initialTargetKey) ?? targets[0];
+  const [targetKey, setTargetKey] = useState(defaultTarget?.key ?? "");
+  const [selectedKey, setSelectedKey] = useState<string | null>(initialTaskId ?? null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const identityQuery = useQuery({
+    queryKey: ["introspection", "identity"],
+    queryFn: ensureIdentity,
+    staleTime: Infinity,
+  });
+  const taskQueries = useQueries({
+    queries: targets.map((target) => ({
+      queryKey: ["introspection", "tasks", target.key],
+      queryFn: () => listTasks(target.key),
+      enabled: identityQuery.isSuccess,
+      refetchInterval: (query: { state: { data?: Task[] } }) => query.state.data?.some((task) => ACTIVE_TASK_STATUSES.has(task.status)) ? 5_000 : false,
+      staleTime: 10_000,
+    })),
+  });
+  const tasksByTarget = useMemo(() => Object.fromEntries(targets.map((target, index) => [target.key, taskQueries[index]?.data ?? []])) as Record<string, Task[]>, [targets, taskQueries]);
+  const allTasks = useMemo(() => Object.values(tasksByTarget).flat(), [tasksByTarget]);
+  const selectedTask = selectedKey?.startsWith("draft:") ? null : allTasks.find((task) => task.id === selectedKey) ?? null;
+  const selectedTaskTargetKey = selectedTask
+    ? targets.find((target) => tasksByTarget[target.key]?.some((task) => task.id === selectedTask.id))?.key
+    : undefined;
+  const sessionTargetKey = selectedTaskTargetKey ?? targetKey;
+  const selectedTarget = targets.find((target) => target.key === sessionTargetKey) ?? targets[0];
+  const session = selectedTask
+    ? registry.sessionFor(selectedTask, sessionTargetKey)
+    : registry.get(selectedKey);
+  const snapshot = useSession(session);
+  const running = ["starting", "thinking", "streaming", "reconnecting"].includes(snapshot.status);
+
+  useEffect(() => () => registry.dispose(), [registry]);
+  useEffect(() => {
+    if (selectedTask && session) void session.hydrate(selectedTask);
+  }, [selectedTask, session]);
+  useEffect(() => {
+    session?.markRead();
+    const query = new URLSearchParams();
+    if (selectedKey && !selectedKey.startsWith("draft:")) query.set("chat", selectedKey);
+    if (mode === "workspace" && targetKey) query.set("workspace", targetKey);
+    window.history.replaceState(null, "", query.size ? `/?${query}` : "/");
+  }, [mode, selectedKey, session, snapshot.unread, targetKey]);
+
+  useEffect(() => {
+    if (selectedTaskTargetKey && selectedTaskTargetKey !== targetKey) setTargetKey(selectedTaskTargetKey);
+  }, [selectedTaskTargetKey, targetKey]);
+
+  useEffect(() => {
+    if (!selectedKey || selectedKey.startsWith("draft:") || selectedTask) return;
+    if (registry.get(selectedKey)) return;
+    if (taskQueries.every((query) => query.isFetched && !query.isFetching)) setSelectedKey(null);
+  }, [registry, selectedKey, selectedTask, taskQueries]);
+
+  useEffect(() => {
+    if (selectedKey || !allTasks.length) return;
+    const first = allTasks[0];
+    setSelectedKey(first.id);
+    const owningTarget = targets.find((target) => tasksByTarget[target.key]?.some((task) => task.id === first.id));
+    if (owningTarget) setTargetKey(owningTarget.key);
+  }, [allTasks, selectedKey, targets, tasksByTarget]);
+
+  const selectTask = (task: Task, nextTarget: string) => {
+    registry.discardDraft(selectedKey);
+    setTargetKey(nextTarget);
+    setSelectedKey(task.id);
+    setSidebarOpen(false);
+  };
+  const newChat = (nextTarget = targetKey) => {
+    registry.discardDraft(selectedKey);
+    const draft = registry.createDraft(nextTarget);
+    setTargetKey(nextTarget);
+    setSelectedKey(draft.key);
+    setSidebarOpen(false);
+  };
+  const send = async (prompt: string) => {
+    if (session && !selectedKey?.startsWith("draft:")) {
+      await session.send(prompt);
+      return;
+    }
+    const draft = session && selectedKey?.startsWith("draft:")
+      ? { key: selectedKey, session }
+      : registry.createDraft(targetKey);
+    if (!selectedKey) setSelectedKey(draft.key);
+    const task = await draft.session.start(prompt, prompt);
+    registry.promote(draft.key, task.id);
+    setSelectedKey(task.id);
+    await queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", targetKey] });
+  };
+  const archive = async () => {
+    if (!selectedTask) return;
+    await archiveTask(sessionTargetKey, selectedTask.id);
+    registry.remove(selectedTask.id);
+    setSelectedKey(null);
+    await queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", sessionTargetKey] });
+  };
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
+        <div className="sidebar-header">
+          <div className="brand"><Sparkles size={18} /><span>{title}</span></div>
+          <button aria-label="Close sidebar" className="icon-button mobile-only" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
+        </div>
+        {mode === "chat" ? (
+          <div className="sidebar-section">
+            <div className="section-heading">Chats</div>
+            <button className="new-chat" onClick={() => newChat()}><Plus size={15} />New chat</button>
+            <TaskList registry={registry} onSelect={(task) => selectTask(task, targets[0].key)} selectedKey={selectedKey} tasks={tasksByTarget[targets[0].key] ?? []} />
+          </div>
+        ) : (
+          <div className="sidebar-section">
+            <div className="section-heading">Workspaces</div>
+            {targets.map((target) => (
+              <WorkspaceGroup key={target.key} onNew={() => newChat(target.key)} onSelect={(task) => selectTask(task, target.key)} registry={registry} selectedKey={selectedKey} target={target} tasks={tasksByTarget[target.key] ?? []} />
+            ))}
+          </div>
+        )}
+      </aside>
+      {sidebarOpen ? <button aria-label="Close sidebar backdrop" className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} /> : null}
+      <main className="chat-main">
+        <header className="chat-header">
+          <button aria-label="Open sidebar" className="icon-button mobile-only" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
+          <div className="chat-heading">
+            {mode === "workspace" && selectedTarget ? <RuntimeIcon icon={selectedTarget.icon} /> : <MessageSquare size={17} />}
+            <span>{selectedTask?.title || selectedTarget?.label || "New chat"}</span>
+          </div>
+          {selectedTask ? <button aria-label="Archive chat" className="icon-button" disabled={running} onClick={archive}><Archive size={17} /></button> : <span />}
+        </header>
+        <div aria-live="polite" className="messages" data-empty={!snapshot.messages.length} ref={(element) => {
+          if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 160) {
+            requestAnimationFrame(() => element.scrollTo({ top: element.scrollHeight }));
+          }
+        }} role="log">
+          {!snapshot.messages.length ? (
+            <div className="empty-state"><Sparkles size={25} /><h1>What can I help you with?</h1><p>Start a conversation with {selectedTarget?.label ?? "your agent"}.</p></div>
+          ) : snapshot.messages.map((message, index) => (
+            <MessageView key={message.id} message={message} streaming={snapshot.status === "streaming" && index === snapshot.messages.length - 1} />
+          ))}
+          {snapshot.status === "thinking" || snapshot.status === "starting" ? <div className="thinking"><LoaderCircle size={15} />Thinking…</div> : null}
+          {identityQuery.error ? <div className="error-banner">{identityQuery.error.message}</div> : null}
+          {taskQueries.find((query) => query.error)?.error ? <div className="error-banner">Could not load chats: {taskQueries.find((query) => query.error)?.error?.message}</div> : null}
+          {snapshot.error ? <div className="error-banner">{snapshot.error}{snapshot.runId ? <button className="button secondary" onClick={() => void session?.reconnect()}>Reconnect</button> : null}</div> : null}
+          {snapshot.pendingInterrupts.length ? <InterruptGroup interrupts={snapshot.pendingInterrupts} onRespond={(responses) => void session?.respondAll(responses)} /> : null}
+        </div>
+        <div className="composer-wrap">
+          {mode === "workspace" && selectedTarget ? <div className="context-chip"><RuntimeIcon icon={selectedTarget.icon} size={14} />{selectedTarget.label}</div> : null}
+          <ChatComposer disabled={!identityQuery.isSuccess || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
+          <div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function TaskList({ registry, tasks, selectedKey, onSelect }: { registry: ChatSessionRegistry; tasks: Task[]; selectedKey: string | null; onSelect: (task: Task) => void }) {
+  return <div className="task-list">{tasks.map((task) => <button className={`task-row ${selectedKey === task.id ? "selected" : ""}`} key={task.id} onClick={() => onSelect(task)}><span>{task.title || "Untitled chat"}</span><StatusDot snapshot={registry.status(task.id)} taskStatus={task.status} /></button>)}</div>;
+}
+
+function WorkspaceGroup({ target, tasks, registry, selectedKey, onNew, onSelect }: { target: PublicRuntimeTarget; tasks: Task[]; registry: ChatSessionRegistry; selectedKey: string | null; onNew: () => void; onSelect: (task: Task) => void }) {
+  const [open, setOpen] = useState(true);
+  return <section className="workspace-group"><div className="workspace-heading"><button className="workspace-toggle" onClick={() => setOpen((value) => !value)}><ChevronDown className={open ? "" : "collapsed"} size={14} /><RuntimeIcon icon={target.icon} /><span>{target.label}</span></button><button aria-label={`New chat in ${target.label}`} className="workspace-add" onClick={onNew}><Plus size={14} /></button></div>{open ? <TaskList onSelect={onSelect} registry={registry} selectedKey={selectedKey} tasks={tasks} /> : null}</section>;
+}
+
+export function ChatApp(props: ChatAppProps) {
+  const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } }));
+  return <QueryClientProvider client={queryClient}><ChatAppInner {...props} /></QueryClientProvider>;
+}
