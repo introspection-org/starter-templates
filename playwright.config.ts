@@ -10,12 +10,15 @@ export default defineConfig({
     { name: "agent-workspace", use: { baseURL: "http://127.0.0.1:3203" } },
   ],
   webServer: [
-    { command: "pnpm dev:chat", port: 3202, reuseExistingServer: true },
+    { command: "pnpm test:auth-server", port: 3210, reuseExistingServer: true },
+    { command: "pnpm dev:chat", port: 3202, reuseExistingServer: true, env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3210", NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test" } },
     {
       command: "pnpm dev:workspace",
       port: 3203,
       reuseExistingServer: true,
       env: {
+        NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3210",
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
         INTROSPECTION_WORKSPACES_JSON: JSON.stringify([
           { key: "coding", label: "Coding Agent", runtime: "coding-agent", icon: "code" },
           { key: "research", label: "Research Agent", runtime: "research-agent", icon: "search" },

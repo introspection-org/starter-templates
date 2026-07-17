@@ -8,6 +8,7 @@
     "dev:workspace": "pnpm --filter @introspection-template/agent-workspace dev --port 3203",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test",
+    "test:auth-server": "node tests/fake-supabase.mjs",
     "test:e2e": "playwright test",
     "typecheck": "pnpm -r typecheck"
   },

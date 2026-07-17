@@ -1,25 +1,31 @@
-import { createAnonymousIdentity, readAnonymousIdentity } from "@introspection-template/chat-core/server";
-import { cookies } from "next/headers";
+import { createClient } from "@/lib/supabase/server";
 
-const IDENTITY_COOKIE = "introspection_template_identity";
+interface TemplateUser {
+  id: string;
+  email?: string;
+}
+
+export class AuthenticationRequiredError extends Error {
+  constructor() {
+    super("Authentication required");
+    this.name = "AuthenticationRequiredError";
+  }
+}
+
+export async function templateUser(): Promise<TemplateUser> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.getClaims();
+  const claims = data?.claims;
+  if (error || !claims?.sub) throw new AuthenticationRequiredError();
+  return { id: claims.sub, email: typeof claims.email === "string" ? claims.email : undefined };
+}
 
 export async function templateUserId(): Promise<string> {
-  const secret = process.env.AUTH_SECRET?.trim();
-  if (!secret || secret.length < 32) throw new Error("AUTH_SECRET must contain at least 32 characters");
-  const cookieStore = await cookies();
-  let signedIdentity = cookieStore.get(IDENTITY_COOKIE)?.value;
-  let userId = readAnonymousIdentity(signedIdentity, secret);
-  if (!userId) {
-    signedIdentity = createAnonymousIdentity(secret);
-    userId = readAnonymousIdentity(signedIdentity, secret);
-    cookieStore.set(IDENTITY_COOKIE, signedIdentity, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 365,
-    });
-  }
-  if (!userId) throw new Error("Could not establish application identity");
-  return userId;
+  return (await templateUser()).id;
+}
+
+export function routeErrorResponse(error: unknown, fallback: string): Response {
+  if (error instanceof AuthenticationRequiredError) return new Response(error.message, { status: 401 });
+  console.error(fallback, error);
+  return new Response(fallback, { status: 500 });
 }

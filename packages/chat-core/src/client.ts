@@ -17,17 +17,17 @@ type StreamRecord =
 async function apiResponse(input: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, init);
   if (response.ok) return response;
+  if (response.status === 401 && typeof window !== "undefined") {
+    const next = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/auth?next=${encodeURIComponent(next)}`);
+    throw new Error("Authentication required");
+  }
   throw new Error((await response.text()) || `Request failed (${response.status})`);
 }
 
 export async function listTasks(targetKey: string): Promise<Task[]> {
   const response = await apiResponse(`/api/introspection/tasks?targetKey=${encodeURIComponent(targetKey)}`);
   return response.json() as Promise<Task[]>;
-}
-
-export async function ensureIdentity(): Promise<true> {
-  await apiResponse("/api/introspection/identity");
-  return true;
 }
 
 export async function loadTask(targetKey: string, taskId: string): Promise<{ task: Task; messages: Message[] }> {
@@ -78,6 +78,7 @@ export class RouteRunHandle {
     signal?.addEventListener("abort", abort, { once: true });
     let exhausted = false;
     let started = false;
+    let terminal = false;
     const beforeStart: BaseEvent[] = [];
     const syntheticStart = {
       type: "RUN_STARTED",
@@ -92,12 +93,14 @@ export class RouteRunHandle {
             yield syntheticStart;
             yield* beforeStart;
           }
+          if (!terminal) throw new Error("Run stream disconnected before completion");
           exhausted = true;
           return;
         }
         if (record.kind === "error") throw new Error(record.message);
         if (record.kind !== "event") continue;
         const event = record.event;
+        if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") terminal = true;
         if (!started && event.type === "CUSTOM") {
           beforeStart.push(event);
           continue;

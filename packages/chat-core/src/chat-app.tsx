@@ -4,9 +4,9 @@ import type { Interrupt, Message } from "@ag-ui/core";
 import type { Task } from "@introspection-sdk/types";
 import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
-import { archiveTask, ensureIdentity, listTasks } from "./client";
+import { archiveTask, listTasks, loadTask } from "./client";
 import { ChatSessionRegistry } from "./session-registry";
 import type { AgentChatSession } from "./session";
 import type { ChatSessionSnapshot, PublicRuntimeTarget } from "./types";
@@ -17,6 +17,7 @@ export interface ChatAppProps {
   initialTaskId?: string;
   initialTargetKey?: string;
   title?: string;
+  account?: ReactNode;
 }
 
 const EMPTY_SNAPSHOT: ChatSessionSnapshot = {
@@ -196,10 +197,12 @@ function ChatComposer({ disabled, running, onCancel, onSend }: {
   );
 }
 
-function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = "Agent" }: ChatAppProps) {
+function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = "Agent", account }: ChatAppProps) {
   const queryClient = useQueryClient();
   const registryRef = useRef<ChatSessionRegistry | null>(null);
-  if (!registryRef.current) registryRef.current = new ChatSessionRegistry();
+  if (!registryRef.current) registryRef.current = new ChatSessionRegistry((changedTarget) => {
+    void queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", changedTarget] });
+  });
   const registry = registryRef.current;
   useSyncExternalStore(registry.subscribe, registry.getSnapshot, registry.getSnapshot);
 
@@ -207,23 +210,26 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   const [targetKey, setTargetKey] = useState(defaultTarget?.key ?? "");
   const [selectedKey, setSelectedKey] = useState<string | null>(initialTaskId ?? null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const identityQuery = useQuery({
-    queryKey: ["introspection", "identity"],
-    queryFn: ensureIdentity,
-    staleTime: Infinity,
-  });
   const taskQueries = useQueries({
     queries: targets.map((target) => ({
       queryKey: ["introspection", "tasks", target.key],
       queryFn: () => listTasks(target.key),
-      enabled: identityQuery.isSuccess,
       refetchInterval: (query: { state: { data?: Task[] } }) => query.state.data?.some((task) => ACTIVE_TASK_STATUSES.has(task.status)) ? 5_000 : false,
       staleTime: 10_000,
     })),
   });
   const tasksByTarget = useMemo(() => Object.fromEntries(targets.map((target, index) => [target.key, taskQueries[index]?.data ?? []])) as Record<string, Task[]>, [targets, taskQueries]);
   const allTasks = useMemo(() => Object.values(tasksByTarget).flat(), [tasksByTarget]);
-  const selectedTask = selectedKey?.startsWith("draft:") ? null : allTasks.find((task) => task.id === selectedKey) ?? null;
+  const listedSelectedTask = selectedKey?.startsWith("draft:") ? null : allTasks.find((task) => task.id === selectedKey) ?? null;
+  const taskListsSettled = taskQueries.every((query) => query.isFetched && !query.isFetching);
+  const directTaskQuery = useQuery({
+    enabled: Boolean(taskListsSettled && selectedKey && !selectedKey.startsWith("draft:") && !listedSelectedTask && targetKey),
+    queryKey: ["introspection", "task", targetKey, selectedKey],
+    queryFn: () => loadTask(targetKey, selectedKey!),
+    retry: false,
+    staleTime: 10_000,
+  });
+  const selectedTask = listedSelectedTask ?? directTaskQuery.data?.task ?? null;
   const selectedTaskTargetKey = selectedTask
     ? targets.find((target) => tasksByTarget[target.key]?.some((task) => task.id === selectedTask.id))?.key
     : undefined;
@@ -234,11 +240,31 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
     : registry.get(selectedKey);
   const snapshot = useSession(session);
   const running = ["starting", "thinking", "streaming", "reconnecting"].includes(snapshot.status);
+  const draftStarting = Boolean(selectedKey?.startsWith("draft:") && snapshot.status === "starting");
+  const selectionLoading = Boolean(
+    selectedKey
+    && !selectedKey.startsWith("draft:")
+    && !selectedTask
+    && (!directTaskQuery.isFetched || directTaskQuery.isFetching),
+  );
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const followOutputRef = useRef(true);
 
   useEffect(() => () => registry.dispose(), [registry]);
   useEffect(() => {
-    if (selectedTask && session) void session.hydrate(selectedTask);
-  }, [selectedTask, session]);
+    if (!sidebarOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [sidebarOpen]);
+  useEffect(() => {
+    if (selectedTask && session) {
+      const preloaded = directTaskQuery.data?.task.id === selectedTask.id ? directTaskQuery.data : undefined;
+      void session.hydrate(selectedTask, preloaded);
+    }
+  }, [directTaskQuery.data, selectedTask, session]);
   useEffect(() => {
     session?.markRead();
     const query = new URLSearchParams();
@@ -254,8 +280,8 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   useEffect(() => {
     if (!selectedKey || selectedKey.startsWith("draft:") || selectedTask) return;
     if (registry.get(selectedKey)) return;
-    if (taskQueries.every((query) => query.isFetched && !query.isFetching)) setSelectedKey(null);
-  }, [registry, selectedKey, selectedTask, taskQueries]);
+    if (directTaskQuery.isFetched && !directTaskQuery.isFetching) setSelectedKey(null);
+  }, [directTaskQuery.isFetched, directTaskQuery.isFetching, registry, selectedKey, selectedTask]);
 
   useEffect(() => {
     if (selectedKey || !allTasks.length) return;
@@ -265,13 +291,41 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
     if (owningTarget) setTargetKey(owningTarget.key);
   }, [allTasks, selectedKey, targets, tasksByTarget]);
 
+  useEffect(() => {
+    const loaded = directTaskQuery.data?.task;
+    if (!loaded) return;
+    queryClient.setQueryData<Task[]>(["introspection", "tasks", targetKey], (tasks = []) => (
+      tasks.some((task) => task.id === loaded.id) ? tasks : [loaded, ...tasks]
+    ));
+  }, [directTaskQuery.data?.task, queryClient, targetKey]);
+
+  useEffect(() => {
+    followOutputRef.current = true;
+    const frame = requestAnimationFrame(() => {
+      const element = messagesRef.current;
+      element?.scrollTo({ top: element.scrollHeight });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [selectedKey]);
+
+  useEffect(() => {
+    if (!followOutputRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      const element = messagesRef.current;
+      element?.scrollTo({ top: element.scrollHeight });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [snapshot.messages, snapshot.status]);
+
   const selectTask = (task: Task, nextTarget: string) => {
+    if (draftStarting) return;
     registry.discardDraft(selectedKey);
     setTargetKey(nextTarget);
     setSelectedKey(task.id);
     setSidebarOpen(false);
   };
   const newChat = (nextTarget = targetKey) => {
+    if (draftStarting) return;
     registry.discardDraft(selectedKey);
     const draft = registry.createDraft(nextTarget);
     setTargetKey(nextTarget);
@@ -290,14 +344,16 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
     const task = await draft.session.start(prompt, prompt);
     registry.promote(draft.key, task.id);
     setSelectedKey(task.id);
-    await queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", targetKey] });
   };
   const archive = async () => {
     if (!selectedTask) return;
+    const listKey = ["introspection", "tasks", sessionTargetKey] as const;
+    await queryClient.cancelQueries({ queryKey: listKey });
     await archiveTask(sessionTargetKey, selectedTask.id);
+    queryClient.setQueryData<Task[]>(listKey, (tasks = []) => tasks.filter((task) => task.id !== selectedTask.id));
     registry.remove(selectedTask.id);
     setSelectedKey(null);
-    await queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", sessionTargetKey] });
+    await queryClient.invalidateQueries({ queryKey: listKey });
   };
 
   return (
@@ -310,14 +366,14 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
         {mode === "chat" ? (
           <div className="sidebar-section">
             <div className="section-heading">Chats</div>
-            <button className="new-chat" onClick={() => newChat()}><Plus size={15} />New chat</button>
-            <TaskList registry={registry} onSelect={(task) => selectTask(task, targets[0].key)} selectedKey={selectedKey} tasks={tasksByTarget[targets[0].key] ?? []} />
+            <button className="new-chat" disabled={draftStarting} onClick={() => newChat()}><Plus size={15} />New chat</button>
+            <TaskList disabled={draftStarting} registry={registry} onSelect={(task) => selectTask(task, targets[0].key)} selectedKey={selectedKey} tasks={tasksByTarget[targets[0].key] ?? []} />
           </div>
         ) : (
           <div className="sidebar-section">
             <div className="section-heading">Workspaces</div>
             {targets.map((target) => (
-              <WorkspaceGroup key={target.key} onNew={() => newChat(target.key)} onSelect={(task) => selectTask(task, target.key)} registry={registry} selectedKey={selectedKey} target={target} tasks={tasksByTarget[target.key] ?? []} />
+              <WorkspaceGroup disabled={draftStarting} key={target.key} onNew={() => newChat(target.key)} onSelect={(task) => selectTask(task, target.key)} registry={registry} selectedKey={selectedKey} target={target} tasks={tasksByTarget[target.key] ?? []} />
             ))}
           </div>
         )}
@@ -330,27 +386,26 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
             {mode === "workspace" && selectedTarget ? <RuntimeIcon icon={selectedTarget.icon} /> : <MessageSquare size={17} />}
             <span>{selectedTask?.title || selectedTarget?.label || "New chat"}</span>
           </div>
-          {selectedTask ? <button aria-label="Archive chat" className="icon-button" disabled={running} onClick={archive}><Archive size={17} /></button> : <span />}
+          <div className="header-actions">{selectedTask ? <button aria-label="Archive chat" className="icon-button" disabled={running} onClick={archive}><Archive size={17} /></button> : null}{account}</div>
         </header>
-        <div aria-live="polite" className="messages" data-empty={!snapshot.messages.length} ref={(element) => {
-          if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 160) {
-            requestAnimationFrame(() => element.scrollTo({ top: element.scrollHeight }));
-          }
-        }} role="log">
-          {!snapshot.messages.length ? (
+        <div className="messages" data-empty={!snapshot.messages.length} onScroll={(event) => {
+          const element = event.currentTarget;
+          followOutputRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+        }} ref={messagesRef} role="log">
+          {selectionLoading ? <div className="empty-state"><LoaderCircle size={20} /><p>Loading conversation…</p></div> : !snapshot.messages.length ? (
             <div className="empty-state"><Sparkles size={25} /><h1>What can I help you with?</h1><p>Start a conversation with {selectedTarget?.label ?? "your agent"}.</p></div>
           ) : snapshot.messages.map((message, index) => (
             <MessageView key={message.id} message={message} streaming={snapshot.status === "streaming" && index === snapshot.messages.length - 1} />
           ))}
           {snapshot.status === "thinking" || snapshot.status === "starting" ? <div className="thinking"><LoaderCircle size={15} />Thinking…</div> : null}
-          {identityQuery.error ? <div className="error-banner">{identityQuery.error.message}</div> : null}
           {taskQueries.find((query) => query.error)?.error ? <div className="error-banner">Could not load chats: {taskQueries.find((query) => query.error)?.error?.message}</div> : null}
           {snapshot.error ? <div className="error-banner">{snapshot.error}{snapshot.runId ? <button className="button secondary" onClick={() => void session?.reconnect()}>Reconnect</button> : null}</div> : null}
           {snapshot.pendingInterrupts.length ? <InterruptGroup interrupts={snapshot.pendingInterrupts} onRespond={(responses) => void session?.respondAll(responses)} /> : null}
         </div>
+        <div aria-live="polite" className="sr-only">{snapshot.status === "awaiting_user" ? "Agent needs your input" : snapshot.status === "error" ? "Agent run failed" : snapshot.status === "idle" && snapshot.unread ? "Agent response complete" : ""}</div>
         <div className="composer-wrap">
           {mode === "workspace" && selectedTarget ? <div className="context-chip"><RuntimeIcon icon={selectedTarget.icon} size={14} />{selectedTarget.label}</div> : null}
-          <ChatComposer disabled={!identityQuery.isSuccess || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
+          <ChatComposer disabled={selectionLoading || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
           <div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
         </div>
       </main>
@@ -358,13 +413,18 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   );
 }
 
-function TaskList({ registry, tasks, selectedKey, onSelect }: { registry: ChatSessionRegistry; tasks: Task[]; selectedKey: string | null; onSelect: (task: Task) => void }) {
-  return <div className="task-list">{tasks.map((task) => <button className={`task-row ${selectedKey === task.id ? "selected" : ""}`} key={task.id} onClick={() => onSelect(task)}><span>{task.title || "Untitled chat"}</span><StatusDot snapshot={registry.status(task.id)} taskStatus={task.status} /></button>)}</div>;
+function TaskRow({ disabled, registry, selected, task, onSelect }: { disabled: boolean; registry: ChatSessionRegistry; selected: boolean; task: Task; onSelect: () => void }) {
+  const snapshot = useSession(registry.get(task.id));
+  return <button className={`task-row ${selected ? "selected" : ""}`} disabled={disabled} onClick={onSelect}><span>{task.title || "Untitled chat"}</span><StatusDot snapshot={snapshot.taskId ? snapshot : undefined} taskStatus={task.status} /></button>;
 }
 
-function WorkspaceGroup({ target, tasks, registry, selectedKey, onNew, onSelect }: { target: PublicRuntimeTarget; tasks: Task[]; registry: ChatSessionRegistry; selectedKey: string | null; onNew: () => void; onSelect: (task: Task) => void }) {
+function TaskList({ disabled, registry, tasks, selectedKey, onSelect }: { disabled: boolean; registry: ChatSessionRegistry; tasks: Task[]; selectedKey: string | null; onSelect: (task: Task) => void }) {
+  return <div className="task-list">{tasks.map((task) => <TaskRow disabled={disabled} key={task.id} onSelect={() => onSelect(task)} registry={registry} selected={selectedKey === task.id} task={task} />)}</div>;
+}
+
+function WorkspaceGroup({ disabled, target, tasks, registry, selectedKey, onNew, onSelect }: { disabled: boolean; target: PublicRuntimeTarget; tasks: Task[]; registry: ChatSessionRegistry; selectedKey: string | null; onNew: () => void; onSelect: (task: Task) => void }) {
   const [open, setOpen] = useState(true);
-  return <section className="workspace-group"><div className="workspace-heading"><button className="workspace-toggle" onClick={() => setOpen((value) => !value)}><ChevronDown className={open ? "" : "collapsed"} size={14} /><RuntimeIcon icon={target.icon} /><span>{target.label}</span></button><button aria-label={`New chat in ${target.label}`} className="workspace-add" onClick={onNew}><Plus size={14} /></button></div>{open ? <TaskList onSelect={onSelect} registry={registry} selectedKey={selectedKey} tasks={tasks} /> : null}</section>;
+  return <section className="workspace-group"><div className="workspace-heading"><button aria-expanded={open} className="workspace-toggle" onClick={() => setOpen((value) => !value)}><ChevronDown className={open ? "" : "collapsed"} size={14} /><RuntimeIcon icon={target.icon} /><span>{target.label}</span></button><button aria-label={`New chat in ${target.label}`} className="workspace-add" disabled={disabled} onClick={onNew}><Plus size={14} /></button></div>{open ? <TaskList disabled={disabled} onSelect={onSelect} registry={registry} selectedKey={selectedKey} tasks={tasks} /> : null}</section>;
 }
 
 export function ChatApp(props: ChatAppProps) {

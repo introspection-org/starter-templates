@@ -9,4 +9,3 @@ export {
   type NodeApiConfig,
   type StartNodeRunInput,
 } from "./node-api";
-export { createAnonymousIdentity, readAnonymousIdentity } from "./identity";
