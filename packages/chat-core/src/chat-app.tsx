@@ -2,11 +2,11 @@
 
 import type { Interrupt, Message } from "@ag-ui/core";
 import type { Task } from "@introspection-sdk/types";
-import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
-import { archiveTask, ensureIdentity, listTasks } from "./client";
+import { archiveTask, listTasks } from "./client";
 import { ChatSessionRegistry } from "./session-registry";
 import type { AgentChatSession } from "./session";
 import type { ChatSessionSnapshot, PublicRuntimeTarget } from "./types";
@@ -17,6 +17,7 @@ export interface ChatAppProps {
   initialTaskId?: string;
   initialTargetKey?: string;
   title?: string;
+  account?: ReactNode;
 }
 
 const EMPTY_SNAPSHOT: ChatSessionSnapshot = {
@@ -196,7 +197,7 @@ function ChatComposer({ disabled, running, onCancel, onSend }: {
   );
 }
 
-function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = "Agent" }: ChatAppProps) {
+function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = "Agent", account }: ChatAppProps) {
   const queryClient = useQueryClient();
   const registryRef = useRef<ChatSessionRegistry | null>(null);
   if (!registryRef.current) registryRef.current = new ChatSessionRegistry();
@@ -207,16 +208,10 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   const [targetKey, setTargetKey] = useState(defaultTarget?.key ?? "");
   const [selectedKey, setSelectedKey] = useState<string | null>(initialTaskId ?? null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const identityQuery = useQuery({
-    queryKey: ["introspection", "identity"],
-    queryFn: ensureIdentity,
-    staleTime: Infinity,
-  });
   const taskQueries = useQueries({
     queries: targets.map((target) => ({
       queryKey: ["introspection", "tasks", target.key],
       queryFn: () => listTasks(target.key),
-      enabled: identityQuery.isSuccess,
       refetchInterval: (query: { state: { data?: Task[] } }) => query.state.data?.some((task) => ACTIVE_TASK_STATUSES.has(task.status)) ? 5_000 : false,
       staleTime: 10_000,
     })),
@@ -330,7 +325,7 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
             {mode === "workspace" && selectedTarget ? <RuntimeIcon icon={selectedTarget.icon} /> : <MessageSquare size={17} />}
             <span>{selectedTask?.title || selectedTarget?.label || "New chat"}</span>
           </div>
-          {selectedTask ? <button aria-label="Archive chat" className="icon-button" disabled={running} onClick={archive}><Archive size={17} /></button> : <span />}
+          <div className="header-actions">{selectedTask ? <button aria-label="Archive chat" className="icon-button" disabled={running} onClick={archive}><Archive size={17} /></button> : null}{account}</div>
         </header>
         <div aria-live="polite" className="messages" data-empty={!snapshot.messages.length} ref={(element) => {
           if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 160) {
@@ -343,14 +338,13 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
             <MessageView key={message.id} message={message} streaming={snapshot.status === "streaming" && index === snapshot.messages.length - 1} />
           ))}
           {snapshot.status === "thinking" || snapshot.status === "starting" ? <div className="thinking"><LoaderCircle size={15} />Thinking…</div> : null}
-          {identityQuery.error ? <div className="error-banner">{identityQuery.error.message}</div> : null}
           {taskQueries.find((query) => query.error)?.error ? <div className="error-banner">Could not load chats: {taskQueries.find((query) => query.error)?.error?.message}</div> : null}
           {snapshot.error ? <div className="error-banner">{snapshot.error}{snapshot.runId ? <button className="button secondary" onClick={() => void session?.reconnect()}>Reconnect</button> : null}</div> : null}
           {snapshot.pendingInterrupts.length ? <InterruptGroup interrupts={snapshot.pendingInterrupts} onRespond={(responses) => void session?.respondAll(responses)} /> : null}
         </div>
         <div className="composer-wrap">
           {mode === "workspace" && selectedTarget ? <div className="context-chip"><RuntimeIcon icon={selectedTarget.icon} size={14} />{selectedTarget.label}</div> : null}
-          <ChatComposer disabled={!identityQuery.isSuccess || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
+          <ChatComposer disabled={!targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
           <div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
         </div>
       </main>

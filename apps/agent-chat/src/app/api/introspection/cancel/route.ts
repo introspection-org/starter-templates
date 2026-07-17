@@ -1,6 +1,6 @@
 import { cancelNodeRun, nodeApiConfigFromEnv } from "@introspection-template/chat-core/server";
 import { runtimeTargets } from "@/lib/runtime-targets";
-import { templateUserId } from "@/lib/template-user";
+import { routeErrorResponse, templateUserId } from "@/lib/template-user";
 
 export async function POST(request: Request) {
   try {
@@ -9,7 +9,6 @@ export async function POST(request: Request) {
     await cancelNodeRun(nodeApiConfigFromEnv(runtimeTargets), targetKey, taskId, runId, await templateUserId());
     return new Response(null, { status: 204 });
   } catch (error) {
-    console.error("Run cancel failed", error);
-    return new Response(error instanceof Error ? error.message : "Could not cancel run", { status: 500 });
+    return routeErrorResponse(error, "Could not cancel run");
   }
 }

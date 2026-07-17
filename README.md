@@ -9,21 +9,21 @@ Two hackathon-ready Next.js references for building task-backed agent applicatio
 
 ## Authentication model
 
-Both templates intentionally demonstrate one path: a project API key used only by server-side Node code.
+Both templates use Supabase Auth for application users and a project API key used only by server-side Introspection code.
 
 ```text
-Browser UI
-  -> same-origin Next.js route
+Authenticated browser (Supabase user ID)
+  -> protected same-origin Next.js route
   -> Introspection Node SDK + server-only API key
   -> Control Plane / Data Plane
   -> streamed AG-UI events through the same route
 ```
 
-The browser never receives an Introspection token, Data Plane URL, or Data Plane cookie. This makes the templates work with shared Data Planes without adding customer origins to a shared CORS allowlist.
+The browser receives the Supabase publishable key, which is designed for public clients, but never receives an Introspection token, Data Plane URL, or Data Plane cookie. Every runner uses the authenticated Supabase `user.id` as its Introspection identity, so task history is user-scoped.
 
 The API currently treats operation and message IDs as metadata rather than enforced idempotency keys. Applications that automatically retry ambiguous task-creation failures should reconcile those IDs before retrying.
 
-> **Before a public deployment:** the included signed anonymous cookie provides stable per-browser identity, not authentication or abuse protection. Anyone who can reach the app can spend the server-side API key. Add your product authentication and rate limits, then return the authenticated user ID from `templateUserId()`.
+> **Before a public deployment:** add per-user rate limiting to the protected agent routes. Authentication prevents anonymous API-key use but does not by itself control how much an authenticated user can spend.
 
 ## Quick start
 
@@ -39,17 +39,16 @@ Required configuration:
 INTROSPECTION_CP_URL=https://api.staging.introspection.dev
 INTROSPECTION_TOKEN=intro_...
 INTROSPECTION_RUNTIME=coding-agent
-AUTH_SECRET=replace-with-at-least-32-random-characters
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 ```
 
-Generate the cookie secret with `openssl rand -base64 32`. Use `https://api.introspection.dev` instead when targeting production.
-
-`INTROSPECTION_PROJECT` is optional when the API key already selects the project. The example identity cookie makes the demo multi-user; replace `templateUserId()` with the stable user ID from your own authentication system.
+`INTROSPECTION_PROJECT` is optional when the API key already selects the project. In Supabase, enable email/password authentication and add `http://localhost:3202/auth/callback` or `http://localhost:3203/auth/callback` to the permitted redirect URLs. Use `https://api.introspection.dev` when targeting production.
 
 ## Architecture
 
 - The Introspection task is the chat record. No second chat database is required.
-- Task lists and transcripts are loaded through server routes and remain scoped to the signed runner identity.
+- Task lists and transcripts are loaded through protected server routes and remain scoped to the authenticated Supabase user ID.
 - Zustand keeps independent live session state for concurrent chats.
 - React Query owns task-list fetching and invalidation.
 - `AbstractAgent` reduces streamed AG-UI events into messages, tools, and interrupts.

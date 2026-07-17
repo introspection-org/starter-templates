@@ -25,11 +25,6 @@ export async function listTasks(targetKey: string): Promise<Task[]> {
   return response.json() as Promise<Task[]>;
 }
 
-export async function ensureIdentity(): Promise<true> {
-  await apiResponse("/api/introspection/identity");
-  return true;
-}
-
 export async function loadTask(targetKey: string, taskId: string): Promise<{ task: Task; messages: Message[] }> {
   const query = new URLSearchParams({ targetKey, taskId });
   const response = await apiResponse(`/api/introspection/task?${query}`);

@@ -40,9 +40,6 @@ async function mockIntrospection(page: Page) {
   await page.route("**/api/introspection/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.pathname === "/api/introspection/identity" && request.method() === "GET") {
-      return route.fulfill({ status: 204, body: "" });
-    }
     if (url.pathname === "/api/introspection/tasks" && request.method() === "GET") {
       const targetKey = url.searchParams.get("targetKey");
       return route.fulfill({
@@ -136,9 +133,44 @@ async function mockIntrospection(page: Page) {
   return { messages, requests, tasks };
 }
 
+async function openApp(page: Page, path = "/") {
+  await page.goto(path);
+  if (new URL(page.url()).pathname !== "/auth") return;
+  await page.getByLabel("Email").fill("engineer@example.com");
+  await page.getByLabel("Password").fill("password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL((url) => url.pathname !== "/auth");
+}
+
+test("requires Supabase authentication", async ({ page }) => {
+  const apiResponse = await page.request.get("/api/introspection/tasks?targetKey=agent", { maxRedirects: 0 });
+  expect(apiResponse.status()).toBe(401);
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/auth/);
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+});
+
+test("signs out and returns to authentication", async ({ page }) => {
+  await mockIntrospection(page);
+  await openApp(page);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/auth/);
+});
+
+test("creates a Supabase account", async ({ page }) => {
+  await mockIntrospection(page);
+  await page.goto("/auth");
+  await page.getByRole("button", { name: "Need an account? Sign up" }).click();
+  await page.getByLabel("Email").fill("engineer@example.com");
+  await page.getByLabel("Password").fill("password");
+  await page.getByRole("button", { name: "Sign up", exact: true }).click();
+  await page.waitForURL((url) => url.pathname === "/");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+});
+
 test("renders the correct template navigation", async ({ page }, testInfo) => {
   await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   if (testInfo.project.name === "agent-workspace") {
     await expect(page.getByText("Workspaces", { exact: true })).toBeVisible();
     await expect(page.getByText("Coding Agent", { exact: true }).first()).toBeVisible();
@@ -151,7 +183,7 @@ test("renders the correct template navigation", async ({ page }, testInfo) => {
 
 test("creates and switches between independent chats", async ({ page }) => {
   await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("First chat");
   await page.getByLabel("Send").click();
@@ -170,7 +202,7 @@ test("creates and switches between independent chats", async ({ page }) => {
 
 test("hydrates a completed chat after refresh", async ({ page }) => {
   await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Keep this chat");
   await page.getByLabel("Send").click();
@@ -186,13 +218,13 @@ test("resumes an active run after refresh", async ({ page }, testInfo) => {
   const active = task("task-active", "Active chat", targetKey, "running");
   state.tasks.push(active);
   state.messages.set(active.id, [{ id: "user-active", role: "user", content: "Keep going" }]);
-  await page.goto("/?chat=task-active");
+  await openApp(page, "/?chat=task-active");
   await expect(page.locator(".assistant-message")).toContainText("Resumed after refresh.");
 });
 
 test("renders an approval interrupt and resumes it", async ({ page }) => {
   const state = await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Needs approval");
   await page.getByLabel("Send").click();
@@ -213,7 +245,7 @@ test("restores an approval interrupt after refresh", async ({ page }, testInfo) 
   });
   state.tasks.push(waiting);
   state.messages.set(waiting.id, [{ id: "user-waiting", role: "user", content: "Do the action" }]);
-  await page.goto("/?chat=task-waiting");
+  await openApp(page, "/?chat=task-waiting");
   await expect(page.getByText("Approve after refresh?")).toBeVisible();
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.locator(".assistant-message")).toContainText("Action approved.");
@@ -221,7 +253,7 @@ test("restores an approval interrupt after refresh", async ({ page }, testInfo) 
 
 test("collects free-text human input and resumes", async ({ page }) => {
   const state = await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Needs input");
   await page.getByLabel("Send").click();
@@ -234,7 +266,7 @@ test("collects free-text human input and resumes", async ({ page }) => {
 
 test("collects every interrupt before resuming", async ({ page }) => {
   const state = await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Needs two inputs");
   await page.getByLabel("Send").click();
@@ -248,7 +280,7 @@ test("collects every interrupt before resuming", async ({ page }) => {
 
 test("does not carry an unsent draft between chats", async ({ page }) => {
   await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Saved chat");
   await page.getByLabel("Send").click();
@@ -261,7 +293,7 @@ test("does not carry an unsent draft between chats", async ({ page }) => {
 
 test("archives an idle chat and removes it from history", async ({ page }) => {
   await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.locator(".new-chat, .workspace-add").first().click();
   await page.getByLabel("Message").fill("Archive me");
   await page.getByLabel("Send").click();
@@ -273,7 +305,7 @@ test("archives an idle chat and removes it from history", async ({ page }) => {
 test("keeps workspace tasks isolated by runtime target", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "agent-workspace", "Workspace-only behavior");
   const state = await mockIntrospection(page);
-  await page.goto("/");
+  await openApp(page);
   await page.getByLabel("New chat in Research Agent").click();
   await page.getByLabel("Message").fill("Research this");
   await page.getByLabel("Send").click();
