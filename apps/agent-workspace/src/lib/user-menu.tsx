@@ -7,10 +7,17 @@ import { createClient } from "@/lib/supabase/client";
 export function UserMenu({ email }: { email: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  return <div className="account-menu"><span title={email}>{email}</span><button disabled={busy} onClick={async () => {
+  const [error, setError] = useState<string | null>(null);
+  return <div className="account-menu"><span title={email}>{email}</span><button disabled={busy} title={error ?? undefined} onClick={async () => {
     setBusy(true);
-    await createClient().auth.signOut();
+    setError(null);
+    const result = await createClient().auth.signOut().catch(() => ({ error: new Error("Could not reach Supabase") }));
+    if (result.error) {
+      setError("Sign out failed. Try again.");
+      setBusy(false);
+      return;
+    }
     router.replace("/auth");
     router.refresh();
-  }}>Sign out</button></div>;
+  }}>{error ? "Retry sign out" : "Sign out"}</button></div>;
 }

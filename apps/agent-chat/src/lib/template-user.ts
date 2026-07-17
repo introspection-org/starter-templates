@@ -27,5 +27,5 @@ export async function templateUserId(): Promise<string> {
 export function routeErrorResponse(error: unknown, fallback: string): Response {
   if (error instanceof AuthenticationRequiredError) return new Response(error.message, { status: 401 });
   console.error(fallback, error);
-  return new Response(error instanceof Error ? error.message : fallback, { status: 500 });
+  return new Response(fallback, { status: 500 });
 }

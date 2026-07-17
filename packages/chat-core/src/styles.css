@@ -27,6 +27,8 @@ button { color: inherit; }
 .section-heading { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .08em; padding: 0 10px 9px; text-transform: uppercase; }
 .new-chat { align-items: center; background: transparent; border: 0; border-radius: 8px; cursor: pointer; display: flex; gap: 8px; padding: 8px 10px; width: 100%; }
 .new-chat:hover, .task-row:hover, .workspace-toggle:hover, .workspace-add:hover, .icon-button:hover { background: var(--hover); }
+.new-chat:disabled, .task-row:disabled, .workspace-add:disabled { cursor: default; opacity: .5; }
+.new-chat:disabled:hover, .task-row:disabled:hover, .workspace-add:disabled:hover { background: transparent; }
 .task-list { display: grid; gap: 2px; margin-top: 3px; }
 .task-row { align-items: center; background: transparent; border: 0; border-radius: 8px; cursor: pointer; display: grid; font-size: 14px; gap: 8px; grid-template-columns: minmax(0, 1fr) 16px; padding: 8px 10px 8px 31px; text-align: left; width: 100%; }
 .task-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -79,6 +81,7 @@ button { color: inherit; }
 .status-error { color: #d94848; }
 .status-unread { color: #3e87e8; }
 .sidebar-backdrop, .mobile-only { display: none; }
+.sr-only { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
 .auth-page { align-items: center; display: flex; justify-content: center; min-height: 100dvh; padding: 24px; }
 .auth-card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: 0 12px 36px rgb(0 0 0 / 8%); max-width: 390px; padding: 30px; width: 100%; }
 .auth-brand { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -104,6 +107,9 @@ button { color: inherit; }
   .sidebar.sidebar-open { transform: translateX(0); }
   .sidebar-backdrop { background: rgb(0 0 0 / 35%); border: 0; display: block; inset: 0; position: fixed; z-index: 10; }
   .mobile-only { display: inline-flex; }
+  .icon-button, .workspace-add { height: 44px; width: 44px; }
+  .new-chat, .task-row, .workspace-toggle { min-height: 44px; }
+  .account-menu span { display: none; }
   .messages { padding: 24px 18px 32px; }
   .composer-wrap { padding: 0 14px 14px; }
   .user-message { max-width: 88%; }

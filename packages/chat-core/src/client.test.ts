@@ -80,6 +80,7 @@ describe("RouteRunHandle", () => {
       { kind: "event", event: { type: "CUSTOM", name: "run_lifecycle", value: { phase: "queued" } } },
       { kind: "event", event: { type: "RUN_STARTED", threadId: "task-1", runId: "run-1" } },
       { kind: "event", event: { type: "TEXT_MESSAGE_START", messageId: "message-1", role: "assistant" } },
+      { kind: "event", event: { type: "RUN_FINISHED", threadId: "task-1", runId: "run-1" } },
     ];
     const response = new Response(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
     const handle = new RouteRunHandle(Promise.resolve(response));
@@ -87,13 +88,14 @@ describe("RouteRunHandle", () => {
     const events = [];
     for await (const event of handle.stream()) events.push(event);
 
-    expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "CUSTOM", "TEXT_MESSAGE_START"]);
+    expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "CUSTOM", "TEXT_MESSAGE_START", "RUN_FINISHED"]);
   });
 
   it("synthesizes RUN_STARTED when an attach begins after it", async () => {
     const records = [
       { kind: "meta", task: null, run: { id: "run-1", task_id: "task-1", status: "running" } },
       { kind: "event", event: { type: "TEXT_MESSAGE_START", messageId: "message-1", role: "assistant" } },
+      { kind: "event", event: { type: "RUN_FINISHED", threadId: "task-1", runId: "run-1" } },
     ];
     const response = new Response(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
     const handle = new RouteRunHandle(Promise.resolve(response));
@@ -101,6 +103,18 @@ describe("RouteRunHandle", () => {
     const events = [];
     for await (const event of handle.stream()) events.push(event);
 
-    expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START"]);
+    expect(events.map((event) => event.type)).toEqual(["RUN_STARTED", "TEXT_MESSAGE_START", "RUN_FINISHED"]);
+  });
+
+  it("rejects a stream that ends before a terminal event", async () => {
+    const records = [
+      { kind: "meta", task: null, run: { id: "run-1", task_id: "task-1", status: "running" } },
+      { kind: "event", event: { type: "TEXT_MESSAGE_START", messageId: "message-1", role: "assistant" } },
+    ];
+    const handle = new RouteRunHandle(Promise.resolve(new Response(records.map((record) => JSON.stringify(record)).join("\n"))));
+
+    await expect(async () => {
+      for await (const event of handle.stream()) void event;
+    }).rejects.toThrow("disconnected before completion");
   });
 });

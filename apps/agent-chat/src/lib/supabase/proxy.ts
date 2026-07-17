@@ -28,6 +28,7 @@ export async function updateSession(request: NextRequest) {
     if (request.nextUrl.pathname.startsWith("/api/")) return withRefreshedCookies(new NextResponse("Authentication required", { status: 401 }), response);
     const destination = request.nextUrl.clone();
     destination.pathname = "/auth";
+    destination.search = "";
     destination.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);
     return withRefreshedCookies(NextResponse.redirect(destination), response);
   }

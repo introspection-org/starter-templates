@@ -1,7 +1,7 @@
 "use client";
 
 import { AbstractAgent, type AgentSubscriber } from "@ag-ui/client";
-import { InterruptSchema, type BaseEvent, type Interrupt, type ResumeEntry, type RunAgentInput } from "@ag-ui/core";
+import { InterruptSchema, type BaseEvent, type Interrupt, type Message, type ResumeEntry, type RunAgentInput } from "@ag-ui/core";
 import type { Task } from "@introspection-sdk/types";
 import { Observable } from "rxjs";
 import { createStore } from "zustand/vanilla";
@@ -78,6 +78,22 @@ function activeRunId(task: Task): string | null {
   return typeof metadata.active_run_id === "string" ? metadata.active_run_id : null;
 }
 
+function isTranscriptAtLeastAsComplete(hydrated: typeof AbstractAgent.prototype.messages, live: typeof AbstractAgent.prototype.messages): boolean {
+  if (hydrated.length !== live.length) return hydrated.length > live.length;
+  return hydrated.every((message, index) => {
+    const current = live[index];
+    if (!current || message.role !== current.role) return false;
+    const contentComplete = typeof message.content === "string" && typeof current.content === "string"
+      ? message.content.startsWith(current.content)
+      : JSON.stringify(message.content ?? null) === JSON.stringify(current.content ?? null);
+    const currentTools = "toolCalls" in current ? current.toolCalls : undefined;
+    const hydratedTools = "toolCalls" in message ? message.toolCalls : undefined;
+    const toolsComplete = !currentTools?.length
+      || JSON.stringify(hydratedTools) === JSON.stringify(currentTools);
+    return contentComplete && toolsComplete;
+  });
+}
+
 export class AgentChatSession {
   private readonly agent = new SdkAgent();
   readonly store = createStore<ChatSessionSnapshot>(() => ({
@@ -90,10 +106,11 @@ export class AgentChatSession {
     unread: false,
   }));
   private work: Promise<void> | null = null;
+  private hydrating = false;
   private disposed = false;
   private hydratedTaskVersion: string | null = null;
 
-  constructor(readonly targetKey: string) {}
+  constructor(readonly targetKey: string, private readonly onTaskChanged?: (targetKey: string) => void) {}
 
   subscribe = this.store.subscribe;
   getSnapshot = this.store.getState;
@@ -138,6 +155,7 @@ export class AgentChatSession {
       if (!task) throw new Error("Task creation returned no task");
       this.hydratedTaskVersion = `${task.id}:${task.updated_at}`;
       this.publish({ taskId: task.id, runId: run.id });
+      this.onTaskChanged?.(this.targetKey);
       this.attach(handle);
       return task;
     } catch (error) {
@@ -161,6 +179,7 @@ export class AgentChatSession {
       });
       const { run } = await handle.ready;
       this.publish({ runId: run.id });
+      this.onTaskChanged?.(this.targetKey);
       this.attach(handle);
     } catch (error) {
       this.removeOptimisticMessage(clientMessageId);
@@ -169,10 +188,11 @@ export class AgentChatSession {
     }
   }
 
-  async hydrate(task: Task): Promise<void> {
-    if (this.work) return;
+  async hydrate(task: Task, preloaded?: { task: Task; messages: Message[] }): Promise<void> {
+    if (this.work || this.hydrating) return;
     const version = `${task.id}:${task.updated_at}`;
     if (this.hydratedTaskVersion === version) return;
+    this.hydrating = true;
     this.publish({ taskId: task.id, status: "reconnecting", error: null });
     const listedRunId = activeRunId(task);
     const bufferedHandle = listedRunId && ATTACHABLE_TASK_STATUSES.has(task.status)
@@ -180,7 +200,7 @@ export class AgentChatSession {
       : null;
     try {
       const [hydrated] = await Promise.all([
-        loadTask(this.targetKey, task.id),
+        preloaded ?? loadTask(this.targetKey, task.id),
         bufferedHandle?.ready,
       ]);
       const currentTask = hydrated.task;
@@ -207,6 +227,8 @@ export class AgentChatSession {
     } catch (error) {
       bufferedHandle?.abort();
       this.fail(error);
+    } finally {
+      this.hydrating = false;
     }
   }
 
@@ -241,6 +263,7 @@ export class AgentChatSession {
       this.agent.abortRun();
       await active;
       this.publish({ status: "idle", runId: null });
+      this.onTaskChanged?.(this.targetKey);
     } catch (error) {
       this.fail(error);
     }
@@ -277,6 +300,7 @@ export class AgentChatSession {
         } else {
           this.publish({ status: "idle", runId: null, unread: true });
         }
+        this.onTaskChanged?.(this.targetKey);
       },
       onRunErrorEvent: ({ event }) => this.fail(new Error(event.message)),
     };
@@ -298,15 +322,13 @@ export class AgentChatSession {
     if (!taskId) return;
     try {
       const hydrated = await loadTask(this.targetKey, taskId);
-      if (hydrated.messages.length) this.agent.setMessages(hydrated.messages);
+      if (isTranscriptAtLeastAsComplete(hydrated.messages, this.agent.messages)) this.agent.setMessages(hydrated.messages);
       const restoredInterrupts = pendingInterrupts(hydrated.task);
       if (restoredInterrupts.length || hydrated.task.status !== "awaiting_user") {
         this.agent.setPendingInterrupts(restoredInterrupts);
       }
-      const metadata = hydrated.task.metadata && typeof hydrated.task.metadata === "object" ? hydrated.task.metadata : {};
-      const activeRunId = typeof metadata.active_run_id === "string" ? metadata.active_run_id : null;
       this.publish({
-        runId: ATTACHABLE_TASK_STATUSES.has(hydrated.task.status) ? activeRunId : null,
+        runId: hydrated.task.status === "awaiting_user" ? activeRunId(hydrated.task) : null,
         status: hydrated.task.status === "awaiting_user" ? "awaiting_user" : "idle",
       });
     } catch {
@@ -319,6 +341,7 @@ export class AgentChatSession {
       status: "error",
       error: error instanceof Error ? error.message : String(error),
     });
+    if (this.getSnapshot().taskId) this.onTaskChanged?.(this.targetKey);
   }
 
   dispose(): void {

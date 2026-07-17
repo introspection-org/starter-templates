@@ -11,15 +11,17 @@ interface RegistryState {
 export class ChatSessionRegistry {
   readonly store = createStore<RegistryState>(() => ({ version: 0 }));
   private readonly sessions = new Map<string, AgentChatSession>();
-  private readonly subscriptions = new Map<string, () => void>();
 
   subscribe = this.store.subscribe;
   getSnapshot = this.store.getState;
 
+  constructor(private readonly onTaskChanged?: (targetKey: string) => void) {}
+
   createDraft(targetKey: string): { key: string; session: AgentChatSession } {
     const key = `draft:${crypto.randomUUID()}`;
-    const session = new AgentChatSession(targetKey);
+    const session = new AgentChatSession(targetKey, this.onTaskChanged);
     this.bind(key, session);
+    this.bump();
     return { key, session };
   }
 
@@ -28,13 +30,14 @@ export class ChatSessionRegistry {
     if (!session) throw new Error("Draft session was lost");
     this.unbind(draftKey, false);
     this.bind(taskId, session);
+    this.bump();
     return session;
   }
 
   sessionFor(task: Task, targetKey: string): AgentChatSession {
     const existing = this.sessions.get(task.id);
     if (existing) return existing;
-    const session = new AgentChatSession(targetKey);
+    const session = new AgentChatSession(targetKey, this.onTaskChanged);
     this.bind(task.id, session);
     return session;
   }
@@ -54,18 +57,11 @@ export class ChatSessionRegistry {
     this.bump();
   }
 
-  status(taskId: string) {
-    return this.sessions.get(taskId)?.getSnapshot();
-  }
-
   private bind(key: string, session: AgentChatSession): void {
     this.sessions.set(key, session);
-    this.subscriptions.set(key, session.subscribe(() => this.bump()));
   }
 
   private unbind(key: string, dispose: boolean): void {
-    this.subscriptions.get(key)?.();
-    this.subscriptions.delete(key);
     const session = this.sessions.get(key);
     this.sessions.delete(key);
     if (dispose) session?.dispose();
@@ -76,8 +72,6 @@ export class ChatSessionRegistry {
   }
 
   dispose(): void {
-    this.subscriptions.forEach((unsubscribe) => unsubscribe());
-    this.subscriptions.clear();
     this.sessions.forEach((session) => session.dispose());
     this.sessions.clear();
     this.bump();

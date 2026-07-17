@@ -28,6 +28,21 @@ interface RunnerContext {
   close: () => Promise<void>;
 }
 
+const RUNTIME_CACHE_TTL_MS = 60_000;
+const runtimeIdCache = new Map<string, { expiresAt: number; value: Promise<string> }>();
+
+async function resolveRuntimeId(config: NodeApiConfig, runtimeName: string, client: IntrospectionClient): Promise<string> {
+  const key = JSON.stringify([config.cpUrl, config.project, runtimeName]);
+  const cached = runtimeIdCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const pending = client.runtimes.resolve(runtimeName, config.project).then((runtime) => runtime.id);
+  runtimeIdCache.set(key, { expiresAt: Date.now() + RUNTIME_CACHE_TTL_MS, value: pending });
+  pending.catch(() => {
+    if (runtimeIdCache.get(key)?.value === pending) runtimeIdCache.delete(key);
+  });
+  return pending;
+}
+
 async function openRunner(config: NodeApiConfig, targetKey: string, userId: string): Promise<RunnerContext> {
   const target = config.targets.find((candidate) => candidate.key === targetKey);
   if (!target) throw new Error("Unknown runtime target");
@@ -37,8 +52,8 @@ async function openRunner(config: NodeApiConfig, targetKey: string, userId: stri
     advanced: { baseApiUrl: config.cpUrl },
   });
   try {
-    const runtime = await client.runtimes.resolve(target.runtime, config.project);
-    const runner = await client.runtimes.runById(runtime.id, {
+    const runtimeId = await resolveRuntimeId(config, target.runtime, client);
+    const runner = await client.runtimes.runById(runtimeId, {
       identity: { user_id: userId },
       ttl_seconds: 900,
     });
