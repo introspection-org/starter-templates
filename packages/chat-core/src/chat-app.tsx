@@ -347,10 +347,13 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   };
   const archive = async () => {
     if (!selectedTask) return;
+    const listKey = ["introspection", "tasks", sessionTargetKey] as const;
+    await queryClient.cancelQueries({ queryKey: listKey });
     await archiveTask(sessionTargetKey, selectedTask.id);
+    queryClient.setQueryData<Task[]>(listKey, (tasks = []) => tasks.filter((task) => task.id !== selectedTask.id));
     registry.remove(selectedTask.id);
     setSelectedKey(null);
-    await queryClient.invalidateQueries({ queryKey: ["introspection", "tasks", sessionTargetKey] });
+    await queryClient.invalidateQueries({ queryKey: listKey });
   };
 
   return (

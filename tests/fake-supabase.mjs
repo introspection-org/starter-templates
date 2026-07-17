@@ -24,7 +24,12 @@ const accessToken = `${unsignedToken}.${signer.sign(privateKey).toString("base64
 const session = { access_token: accessToken, refresh_token: "test-refresh-token", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: "bearer", user };
 
 function json(response, status, body) {
-  response.writeHead(status, { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, apikey, content-type, x-client-info", "content-type": "application/json" });
+  response.writeHead(status, {
+    "access-control-allow-origin": "*",
+    "access-control-allow-headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "content-type": "application/json",
+  });
   response.end(JSON.stringify(body));
 }
 
