@@ -3,7 +3,7 @@
 import type { Message } from "@ag-ui/core";
 import type { Task } from "@introspection-sdk/types";
 import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Mail, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
+import { Archive, Bot, Check, ChevronDown, Circle, Code2, Copy, Download, LoaderCircle, Mail, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 import { archiveTask, listTasks, loadTask } from "./client";
@@ -69,35 +69,108 @@ function StatusDot({ snapshot, taskStatus }: { snapshot?: ChatSessionSnapshot; t
   return null;
 }
 
-function ToolRows({ message }: { message: Message }) {
+function toolCallDetail(argsJson: string): string | null {
+  if (!argsJson || argsJson === "{}") return null;
+  try {
+    const args = JSON.parse(argsJson) as Record<string, unknown>;
+    if (typeof args.command === "string") return args.command;
+    return JSON.stringify(args, null, 2);
+  } catch {
+    return argsJson;
+  }
+}
+
+function toolCallLabel(tool: { function: { name: string; arguments: string } }): string {
+  const name = tool.function.name.replaceAll("_", " ");
+  if (tool.function.name !== "agent") return name;
+  try {
+    const args = JSON.parse(tool.function.arguments) as { name?: string; action?: string };
+    if (args.name) return `agent → ${args.name}${args.action && args.action !== "start" ? ` (${args.action})` : ""}`;
+  } catch { /* fall through to the bare name */ }
+  return name;
+}
+
+function ToolRows({ message, toolResults }: { message: Message; toolResults: Map<string, string> }) {
   if (message.role !== "assistant" || !message.toolCalls?.length) return null;
   return (
     <div className="tool-rows">
-      {message.toolCalls.map((tool) => (
-        <div className="tool-row" key={tool.id}>
-          <Check size={13} />
-          <span>{tool.function.name.replaceAll("_", " ")}</span>
-        </div>
-      ))}
+      {message.toolCalls.map((tool) => {
+        const detail = toolCallDetail(tool.function.arguments);
+        const result = toolResults.get(tool.id);
+        if (!detail && !result) {
+          return (
+            <div className="tool-row" key={tool.id}>
+              <Check size={13} />
+              <span>{toolCallLabel(tool)}</span>
+            </div>
+          );
+        }
+        return (
+          <details className="tool-row expandable" key={tool.id}>
+            <summary>
+              <Check size={13} />
+              <span>{toolCallLabel(tool)}</span>
+              <ChevronDown className="tool-chevron" size={13} />
+            </summary>
+            <div className="tool-detail">
+              {detail ? <pre>{detail}</pre> : null}
+              {result ? <pre className="tool-result">{result}</pre> : null}
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 }
 
-function MessageView({ message, streaming }: { message: Message; streaming: boolean }) {
+function MessageActions({ text, downloadName }: { text: string; downloadName?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1_500);
+  };
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = downloadName ?? "message.md";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <div className="message-actions">
+      <button aria-label={copied ? "Copied" : "Copy"} onClick={() => void copy()} type="button">
+        {copied ? <Check size={14} /> : <Copy size={14} />}
+      </button>
+      {downloadName ? (
+        <button aria-label="Download" onClick={download} type="button"><Download size={14} /></button>
+      ) : null}
+    </div>
+  );
+}
+
+function MessageView({ message, streaming, toolResults, actionsText }: { message: Message; streaming: boolean; toolResults: Map<string, string>; actionsText?: string }) {
   if (message.role === "tool" || message.role === "system" || message.role === "developer") return null;
   const text = messageText(message);
   if (message.role === "user") {
-    return text ? <div className="user-message">{text}</div> : null;
+    return text ? (
+      <div className="user-message-group">
+        <div className="user-message">{text}</div>
+        <MessageActions text={text} />
+      </div>
+    ) : null;
   }
   if (message.role !== "assistant") return null;
   return (
     <div className="assistant-message">
       {text ? (
-        <Streamdown controls={{ code: false }} isAnimating={false} mode={streaming ? "streaming" : "static"}>
+        <Streamdown controls={{ code: false, table: false }} isAnimating={false} mode={streaming ? "streaming" : "static"}>
           {text}
         </Streamdown>
       ) : null}
-      <ToolRows message={message} />
+      <ToolRows message={message} toolResults={toolResults} />
+      {actionsText && !streaming ? <MessageActions downloadName={`${message.id}.md`} text={actionsText} /> : null}
     </div>
   );
 }
@@ -197,6 +270,35 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   const followOutputRef = useRef(true);
   const [resumeBusy, setResumeBusy] = useState(false);
   const pendingInterruptKey = snapshot.pendingInterrupts.map(({ id }) => id).join("|");
+  const toolResults = useMemo(() => {
+    const results = new Map<string, string>();
+    for (const message of snapshot.messages) {
+      if (message.role === "tool" && message.toolCallId) results.set(message.toolCallId, messageText(message));
+    }
+    return results;
+  }, [snapshot.messages]);
+  // One copy/download anchor per response: the last assistant message of each
+  // consecutive run carries the actions, with every text segment aggregated.
+  const responseActions = useMemo(() => {
+    const anchors = new Map<string, string>();
+    let segments: string[] = [];
+    let anchorId: string | null = null;
+    for (const message of snapshot.messages) {
+      if (message.role === "user") {
+        if (anchorId) anchors.set(anchorId, segments.join("\n\n"));
+        segments = [];
+        anchorId = null;
+      } else if (message.role === "assistant") {
+        const text = messageText(message);
+        if (text) {
+          segments.push(text);
+          anchorId = message.id;
+        }
+      }
+    }
+    if (anchorId) anchors.set(anchorId, segments.join("\n\n"));
+    return anchors;
+  }, [snapshot.messages]);
 
   useEffect(() => {
     setResumeBusy(false);
@@ -345,9 +447,9 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
           followOutputRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
         }} ref={messagesRef} role="log">
           {selectionLoading ? <div className="empty-state"><LoaderCircle size={20} /><p>Loading conversation…</p></div> : !snapshot.messages.length ? (
-            <div className="empty-state"><Sparkles size={25} /><h1>What can I help you with?</h1><p>Start a conversation with {selectedTarget?.label ?? "your agent"}.</p></div>
+            snapshot.error ? null : <div className="empty-state"><Sparkles size={25} /><h1>What can I help you with?</h1><p>Start a conversation with {selectedTarget?.label ?? "your agent"}.</p></div>
           ) : snapshot.messages.map((message, index) => (
-            <MessageView key={message.id} message={message} streaming={snapshot.status === "streaming" && index === snapshot.messages.length - 1} />
+            <MessageView actionsText={responseActions.get(message.id)} key={message.id} message={message} streaming={snapshot.status === "streaming" && index === snapshot.messages.length - 1} toolResults={toolResults} />
           ))}
           {snapshot.status === "thinking" || snapshot.status === "starting" ? <div className="thinking"><LoaderCircle size={15} />Thinking…</div> : null}
           {taskQueries.find((query) => query.error)?.error ? <div className="error-banner">Could not load chats: {taskQueries.find((query) => query.error)?.error?.message}</div> : null}
