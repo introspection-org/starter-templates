@@ -56,6 +56,9 @@ button { color: inherit; }
 .assistant-message h1, .assistant-message h2, .assistant-message h3 { font-size: 17px; margin: 22px 0 8px; }
 .assistant-message p { margin: 8px 0; }
 .assistant-message pre { max-width: 100%; overflow-x: auto; }
+.assistant-message table { border-collapse: collapse; display: block; font-size: 14px; margin: 10px 0; max-width: 100%; overflow-x: auto; }
+.assistant-message th, .assistant-message td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.assistant-message th { background: var(--hover); font-weight: 600; }
 .tool-rows { display: grid; gap: 7px; margin: 10px 0; }
 .tool-row, .thinking { align-items: center; color: var(--muted); display: flex; font-size: 13px; gap: 7px; }
 .thinking svg, .status-running { animation: spin 1s linear infinite; }
