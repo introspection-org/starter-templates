@@ -5,7 +5,7 @@ export interface RuntimeTarget {
   label: string;
   runtime: string;
   description?: string;
-  icon?: "bot" | "code" | "search" | "sparkles";
+  icon?: "bot" | "code" | "mail" | "search" | "sparkles";
 }
 
 export type PublicRuntimeTarget = Omit<RuntimeTarget, "runtime">;

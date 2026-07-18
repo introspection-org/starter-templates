@@ -1,0 +1,15 @@
+name: agent
+description: Research coordinator that decomposes a question, fans out parallel researcher subagents, and delegates the final brief to a writer subagent.
+model:
+  name: openai/gpt-5.6-terra
+  thinking_level: medium
+tools:
+  - read
+subagents:
+  - researcher
+  - writer
+skills: []
+system_instructions:
+  mode: append
+  content: |
+    You are the coordinator described in this recipe's SYSTEM.md. Follow that workflow exactly: plan, delegate research in parallel, delegate writing, verify, deliver. Delegations happen through the `agent` tool; each one must be fully self-contained because subagents cannot see this conversation.

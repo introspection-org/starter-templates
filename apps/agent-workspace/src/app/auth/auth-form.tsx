@@ -44,8 +44,9 @@ export function AuthForm() {
       <h1>{mode === "sign-in" ? "Welcome back" : "Create an account"}</h1>
       <p>Sign in to access your agent workspaces.</p>
       <form onSubmit={submit}>
-        <label>Email<input autoComplete="email" name="email" required type="email" /></label>
-        <label>Password<input autoComplete={mode === "sign-in" ? "current-password" : "new-password"} minLength={6} name="password" required type="password" /></label>
+        {/* suppressHydrationWarning: password managers inject attributes before React loads */}
+        <label>Email<input autoComplete="email" name="email" required suppressHydrationWarning type="email" /></label>
+        <label>Password<input autoComplete={mode === "sign-in" ? "current-password" : "new-password"} minLength={6} name="password" required suppressHydrationWarning type="password" /></label>
         {message ? <div className="auth-message" role="status">{message}</div> : null}
         <button className="button primary" disabled={busy} type="submit">
           {busy ? "Please wait…" : mode === "sign-in" ? "Sign in" : "Sign up"}
