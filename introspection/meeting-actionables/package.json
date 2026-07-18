@@ -1,0 +1,34 @@
+{
+  "name": "meeting-actionables",
+  "version": "0.1.0",
+  "description": "Turns meetings (pasted transcripts or Granola) into structured actionables, delivered to Slack or as a Gmail draft.",
+  "type": "module",
+  "pi": {
+    "agents": ["agents/*.yaml"],
+    "mcp": {
+      "servers": [
+        {
+          "id": "granola",
+          "required": false,
+          "tools": {
+            "include": ["*"]
+          }
+        },
+        {
+          "id": "slack",
+          "required": false,
+          "tools": {
+            "include": ["*"]
+          }
+        },
+        {
+          "id": "gmail",
+          "required": false,
+          "tools": {
+            "include": ["*"]
+          }
+        }
+      ]
+    }
+  }
+}

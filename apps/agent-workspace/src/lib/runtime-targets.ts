@@ -1,16 +1,11 @@
 import type { PublicRuntimeTarget, RuntimeTarget } from "@introspection-template/chat-core";
+import { discoverNodeRuntimeTargets } from "@introspection-template/chat-core/server";
 
-const fallback: RuntimeTarget[] = [{
-  key: "coding",
-  label: "Coding Agent",
-  runtime: process.env.INTROSPECTION_RUNTIME?.trim() || "coding-agent",
-  description: "Build, review, and debug software",
-  icon: "code",
-}];
+const ICONS = ["bot", "code", "mail", "search", "sparkles"] as const;
 
-function configuredTargets(): RuntimeTarget[] {
+function configuredTargets(): RuntimeTarget[] | null {
   const value = process.env.INTROSPECTION_WORKSPACES_JSON?.trim();
-  if (!value) return fallback;
+  if (!value) return null;
   const parsed = JSON.parse(value) as RuntimeTarget[];
   if (!Array.isArray(parsed) || !parsed.length) throw new Error("INTROSPECTION_WORKSPACES_JSON must contain at least one workspace");
   const keys = new Set<string>();
@@ -20,10 +15,32 @@ function configuredTargets(): RuntimeTarget[] {
     }
     if (keys.has(target.key)) throw new Error(`Workspace key must be unique: ${target.key}`);
     keys.add(target.key);
-    if (target.icon && !["bot", "code", "search", "sparkles"].includes(target.icon)) throw new Error(`Unsupported workspace icon: ${target.icon}`);
+    if (target.icon && !ICONS.includes(target.icon)) throw new Error(`Unsupported workspace icon: ${target.icon}`);
   }
   return parsed;
 }
 
-export const runtimeTargets = configuredTargets();
-export const publicTargets: PublicRuntimeTarget[] = runtimeTargets.map(({ key, label, description, icon }) => ({ key, label, description, icon }));
+/**
+ * Workspace targets. `INTROSPECTION_WORKSPACES_JSON` pins an explicit
+ * allowlist; without it, every active runtime in the configured project is
+ * discovered through the platform (`client.runtimes.list`), so the sidebar
+ * reflects what is actually deployed.
+ */
+export async function getRuntimeTargets(): Promise<RuntimeTarget[]> {
+  const configured = configuredTargets();
+  if (configured) return configured;
+  const cpUrl = process.env.INTROSPECTION_CP_URL?.trim().replace(/\/+$/, "");
+  const token = process.env.INTROSPECTION_TOKEN?.trim();
+  if (!cpUrl || !token) throw new Error("Missing Introspection API-key configuration");
+  const targets = await discoverNodeRuntimeTargets({
+    cpUrl,
+    project: process.env.INTROSPECTION_PROJECT?.trim(),
+    token,
+  });
+  if (!targets.length) throw new Error("No active runtimes found for this project. Deploy a runtime or set INTROSPECTION_WORKSPACES_JSON.");
+  return targets;
+}
+
+export async function getPublicTargets(): Promise<PublicRuntimeTarget[]> {
+  return (await getRuntimeTargets()).map(({ key, label, description, icon }) => ({ key, label, description, icon }));
+}

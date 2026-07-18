@@ -1,0 +1,9 @@
+{
+  "name": "multi-research-agent",
+  "version": "0.1.0",
+  "description": "Multi-agent research recipe: a coordinator plans the work, parallel researcher subagents gather sources, and a writer subagent composes the final cited brief.",
+  "type": "module",
+  "pi": {
+    "agents": ["agents/*.yaml"]
+  }
+}

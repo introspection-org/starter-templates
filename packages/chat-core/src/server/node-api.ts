@@ -30,6 +30,74 @@ interface RunnerContext {
 
 const RUNTIME_CACHE_TTL_MS = 60_000;
 const runtimeIdCache = new Map<string, { expiresAt: number; value: Promise<string> }>();
+const runtimeTargetsCache = new Map<string, { expiresAt: number; value: Promise<RuntimeTarget[]> }>();
+
+function runtimeTargetIcon(runtime: { name: string; slug: string }): RuntimeTarget["icon"] {
+  const haystack = `${runtime.slug} ${runtime.name}`.toLowerCase();
+  if (/\bmail|email|gmail|inbox\b/.test(haystack)) return "mail";
+  if (/\bresearch|search|meeting|notes?\b/.test(haystack)) return "search";
+  if (/\bcode|coding|dev|engineer\b/.test(haystack)) return "code";
+  return "bot";
+}
+
+function runtimeTargetLabel(runtime: { name: string; slug: string }): string {
+  const source = runtime.name.trim() || runtime.slug;
+  return source
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export interface DiscoverRuntimeTargetsOptions {
+  cpUrl: string;
+  project?: string;
+  token: string;
+}
+
+/**
+ * Discover runtime targets from the platform via `client.runtimes.list`.
+ * Active, non-yanked runtimes become sidebar targets keyed by slug, so the
+ * browser still only ever sends a target key that the platform itself vouched
+ * for. Results are cached briefly to keep route handlers cheap.
+ */
+export async function discoverNodeRuntimeTargets(options: DiscoverRuntimeTargetsOptions): Promise<RuntimeTarget[]> {
+  const key = JSON.stringify([options.cpUrl, options.project]);
+  const cached = runtimeTargetsCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const pending = (async () => {
+    const client = new IntrospectionClient({
+      token: options.token,
+      advanced: { baseApiUrl: options.cpUrl },
+    });
+    try {
+      const bySlug = new Map<string, RuntimeTarget>();
+      for await (const runtime of client.runtimes.list({
+        project: options.project,
+        only_active: true,
+        exclude_yanked: true,
+        limit: 100,
+      })) {
+        if (bySlug.has(runtime.slug)) continue;
+        bySlug.set(runtime.slug, {
+          key: runtime.slug,
+          label: runtimeTargetLabel(runtime),
+          runtime: runtime.slug,
+          description: runtime.description ?? undefined,
+          icon: runtimeTargetIcon(runtime),
+        });
+      }
+      return [...bySlug.values()].sort((a, b) => a.label.localeCompare(b.label));
+    } finally {
+      await client.shutdown();
+    }
+  })();
+  runtimeTargetsCache.set(key, { expiresAt: Date.now() + RUNTIME_CACHE_TTL_MS, value: pending });
+  pending.catch(() => {
+    if (runtimeTargetsCache.get(key)?.value === pending) runtimeTargetsCache.delete(key);
+  });
+  return pending;
+}
 
 async function resolveRuntimeId(config: NodeApiConfig, runtimeName: string, client: IntrospectionClient): Promise<string> {
   const key = JSON.stringify([config.cpUrl, config.project, runtimeName]);

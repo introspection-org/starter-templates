@@ -60,11 +60,19 @@ button { color: inherit; }
 .tool-row, .thinking { align-items: center; color: var(--muted); display: flex; font-size: 13px; gap: 7px; }
 .thinking svg, .status-running { animation: spin 1s linear infinite; }
 .error-banner { background: #fff0f0; border: 1px solid #f2c8c8; border-radius: 10px; color: #a43030; font-size: 13px; margin: 12px 0; padding: 10px 12px; }
-.interrupt-card { border: 1px solid var(--border); border-radius: 14px; margin: 16px 0; padding: 16px; }
-.interrupt-heading { font-weight: 600; }
-.interrupt-card p { color: var(--muted); font-size: 14px; }
-.interrupt-form textarea { border: 1px solid var(--border); border-radius: 9px; min-height: 78px; padding: 10px; resize: vertical; width: 100%; }
-.interrupt-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.interrupt-panel { display: grid; gap: 10px; }
+.interrupt-panel-card { border: 1px solid var(--border); border-radius: 17px; box-shadow: 0 3px 12px rgb(0 0 0 / 7%); padding: 16px; }
+.interrupt-panel-card.answered { opacity: .65; }
+.interrupt-panel-heading { align-items: center; color: #d18a15; display: flex; font-size: 13px; font-weight: 600; gap: 7px; letter-spacing: .01em; text-transform: uppercase; }
+.interrupt-panel-message { font-size: 14px; font-weight: 500; margin: 8px 0 0; }
+.interrupt-panel-body { color: var(--muted); font-size: 13px; margin: 6px 0 0; white-space: pre-wrap; }
+.interrupt-panel-section { border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; margin-top: 12px; padding-top: 10px; }
+.interrupt-panel-section-title { color: var(--text); font-weight: 600; margin-bottom: 4px; }
+.interrupt-panel-section ul { margin: 4px 0 0; padding-left: 18px; }
+.interrupt-panel-section p { margin: 4px 0 0; white-space: pre-wrap; }
+.interrupt-panel-form { margin-top: 12px; }
+.interrupt-panel-form textarea { border: 1px solid var(--border); border-radius: 9px; min-height: 78px; padding: 10px; resize: vertical; width: 100%; }
+.interrupt-panel-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .button { border: 0; border-radius: 8px; cursor: pointer; padding: 8px 13px; }
 .button.primary { background: var(--text); color: white; }
 .button.secondary { background: var(--hover); }

@@ -11,7 +11,7 @@ export default defineConfig({
   ],
   webServer: [
     { command: "pnpm test:auth-server", port: 3210, reuseExistingServer: true },
-    { command: "pnpm dev:chat", port: 3202, reuseExistingServer: true, env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3210", NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test" } },
+    { command: "pnpm dev:chat", port: 3202, reuseExistingServer: true, env: { NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3210", NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test", INTROSPECTION_RUNTIME: "coding-agent" } },
     {
       command: "pnpm dev:workspace",
       port: 3203,

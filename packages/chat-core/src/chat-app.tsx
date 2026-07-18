@@ -1,12 +1,13 @@
 "use client";
 
-import type { Interrupt, Message } from "@ag-ui/core";
+import type { Message } from "@ag-ui/core";
 import type { Task } from "@introspection-sdk/types";
 import { QueryClient, QueryClientProvider, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
+import { Archive, Bot, Check, ChevronDown, Circle, Code2, LoaderCircle, Mail, Menu, MessageSquare, Plus, Search, Send, Sparkles, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 import { archiveTask, listTasks, loadTask } from "./client";
+import { PendingInterruptPanel, type InterruptResponse } from "./pending-interrupt-panel";
 import { ChatSessionRegistry } from "./session-registry";
 import type { AgentChatSession } from "./session";
 import type { ChatSessionSnapshot, PublicRuntimeTarget } from "./types";
@@ -51,6 +52,7 @@ function messageText(message: Message): string {
 
 function RuntimeIcon({ icon, size = 17 }: { icon?: PublicRuntimeTarget["icon"]; size?: number }) {
   if (icon === "code") return <Code2 size={size} />;
+  if (icon === "mail") return <Mail size={size} />;
   if (icon === "search") return <Search size={size} />;
   if (icon === "sparkles") return <Sparkles size={size} />;
   return <Bot size={size} />;
@@ -98,62 +100,6 @@ function MessageView({ message, streaming }: { message: Message; streaming: bool
       <ToolRows message={message} />
     </div>
   );
-}
-
-function InterruptCard({ interrupt, onRespond }: {
-  interrupt: Interrupt;
-  onRespond: (response: { status: "resolved"; payload?: unknown } | { status: "cancelled" }) => void;
-}) {
-  const [answer, setAnswer] = useState("");
-  const isApproval = /approv|permission|confirm/i.test(interrupt.reason);
-  const payloadKey = (() => {
-    const properties = interrupt.responseSchema?.properties;
-    if (!properties || typeof properties !== "object") return null;
-    const keys = Object.keys(properties);
-    return keys.length === 1 ? keys[0] : null;
-  })();
-  const payload = (value: string | boolean) => ({ [payloadKey ?? (typeof value === "boolean" ? "approved" : "response")]: value });
-  return (
-    <section className="interrupt-card">
-      <div className="interrupt-heading">{isApproval ? "Approval required" : "The agent needs your input"}</div>
-      <p>{interrupt.message ?? interrupt.reason}</p>
-      {isApproval ? (
-        <div className="interrupt-actions">
-          <button className="button secondary" onClick={() => onRespond({ status: "cancelled" })}>Reject</button>
-          <button className="button primary" onClick={() => onRespond({ status: "resolved", payload: payload(true) })}>Approve</button>
-        </div>
-      ) : (
-        <form className="interrupt-form" onSubmit={(event) => {
-          event.preventDefault();
-          if (answer.trim()) onRespond({ status: "resolved", payload: payload(answer.trim()) });
-        }}>
-          <textarea aria-label="Response" onChange={(event) => setAnswer(event.target.value)} placeholder="Type your response…" value={answer} />
-          <div className="interrupt-actions">
-            <button className="button secondary" onClick={() => onRespond({ status: "cancelled" })} type="button">Cancel</button>
-            <button className="button primary" disabled={!answer.trim()} type="submit">Continue</button>
-          </div>
-        </form>
-      )}
-    </section>
-  );
-}
-
-type InterruptResponse = { status: "resolved"; payload?: unknown } | { status: "cancelled" };
-
-function InterruptGroup({ interrupts, onRespond }: {
-  interrupts: Interrupt[];
-  onRespond: (responses: Record<string, InterruptResponse>) => void;
-}) {
-  const [responses, setResponses] = useState<Record<string, InterruptResponse>>({});
-  return <>{interrupts.map((interrupt) => responses[interrupt.id] ? (
-    <section className="interrupt-card" key={interrupt.id}><div className="interrupt-heading">Response ready</div><p>Complete the remaining requests to continue.</p></section>
-  ) : (
-    <InterruptCard interrupt={interrupt} key={interrupt.id} onRespond={(response) => {
-      const next = { ...responses, [interrupt.id]: response };
-      setResponses(next);
-      if (interrupts.every((item) => next[item.id])) onRespond(next);
-    }} />
-  ))}</>;
 }
 
 function ChatComposer({ disabled, running, onCancel, onSend }: {
@@ -249,6 +195,12 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
   );
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const followOutputRef = useRef(true);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const pendingInterruptKey = snapshot.pendingInterrupts.map(({ id }) => id).join("|");
+
+  useEffect(() => {
+    setResumeBusy(false);
+  }, [pendingInterruptKey, selectedKey]);
 
   useEffect(() => () => registry.dispose(), [registry]);
   useEffect(() => {
@@ -400,13 +352,26 @@ function ChatAppInner({ mode, targets, initialTaskId, initialTargetKey, title = 
           {snapshot.status === "thinking" || snapshot.status === "starting" ? <div className="thinking"><LoaderCircle size={15} />Thinking…</div> : null}
           {taskQueries.find((query) => query.error)?.error ? <div className="error-banner">Could not load chats: {taskQueries.find((query) => query.error)?.error?.message}</div> : null}
           {snapshot.error ? <div className="error-banner">{snapshot.error}{snapshot.runId ? <button className="button secondary" onClick={() => void session?.reconnect()}>Reconnect</button> : null}</div> : null}
-          {snapshot.pendingInterrupts.length ? <InterruptGroup interrupts={snapshot.pendingInterrupts} onRespond={(responses) => void session?.respondAll(responses)} /> : null}
         </div>
         <div aria-live="polite" className="sr-only">{snapshot.status === "awaiting_user" ? "Agent needs your input" : snapshot.status === "error" ? "Agent run failed" : snapshot.status === "idle" && snapshot.unread ? "Agent response complete" : ""}</div>
         <div className="composer-wrap">
           {mode === "workspace" && selectedTarget ? <div className="context-chip"><RuntimeIcon icon={selectedTarget.icon} size={14} />{selectedTarget.label}</div> : null}
-          <ChatComposer disabled={selectionLoading || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
-          <div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
+          {snapshot.pendingInterrupts.length ? (
+            <PendingInterruptPanel
+              busy={resumeBusy}
+              interrupts={snapshot.pendingInterrupts}
+              key={pendingInterruptKey}
+              onResume={(responses: Record<string, InterruptResponse>) => {
+                setResumeBusy(true);
+                void session?.respondAll(responses);
+              }}
+            />
+          ) : (
+            <>
+              <ChatComposer disabled={selectionLoading || !targetKey || snapshot.status === "awaiting_user" || Boolean(snapshot.error && snapshot.runId)} key={selectedKey ?? "new"} onCancel={() => void session?.cancel()} onSend={send} running={running} />
+              <div className="composer-hint">Enter to send · Shift + Enter for a new line</div>
+            </>
+          )}
         </div>
       </main>
     </div>

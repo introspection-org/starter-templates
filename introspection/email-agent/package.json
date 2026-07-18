@@ -1,0 +1,27 @@
+{
+  "name": "email-agent",
+  "version": "0.1.0",
+  "description": "Gmail assistant recipe: searches email, drafts replies, and gates every send behind human approval. Includes a read-only explorer subagent.",
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "dependencies": {
+    "@introspection-ai/pi-recipes": "^0.10.4"
+  },
+  "pi": {
+    "agents": ["agents/*.yaml"],
+    "extensions": ["extensions/*.ts"],
+    "mcp": {
+      "servers": [
+        {
+          "id": "gmail",
+          "required": true,
+          "tools": {
+            "include": ["*"]
+          }
+        }
+      ]
+    }
+  }
+}

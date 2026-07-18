@@ -37,6 +37,8 @@ NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 
 `INTROSPECTION_PROJECT` is optional when the API key already selects the project. In Supabase, enable email/password authentication and add `http://localhost:3202/auth/callback` or `http://localhost:3203/auth/callback` to the permitted redirect URLs. Use `https://api.introspection.dev` when targeting production.
 
+`INTROSPECTION_RUNTIME` (Agent Chat) and `INTROSPECTION_WORKSPACES_JSON` (Agent Workspace) are now optional pins. Without them, the apps discover the project's active runtimes through the Node SDK (`client.runtimes.list`) and populate the sidebar from what is actually deployed.
+
 ## How a message works
 
 ```text
@@ -85,12 +87,18 @@ apps/
 packages/
   chat-core/src/
     chat-app.tsx              # Sidebar, composer, messages, HITL, task queries
+    pending-interrupt-panel.tsx # Approval/question panel shown in place of the composer
     client.ts                 # Same-origin API client and NDJSON run handle
     session.ts                # Per-chat AG-UI/Zustand lifecycle
     session-registry.ts       # Concurrent session registry
     transcript.ts             # Introspection transcript -> AG-UI messages
-    server/node-api.ts        # Server-only Node SDK task/run operations
+    server/node-api.ts        # Server-only Node SDK task/run operations + runtime discovery
     styles.css                # Shared starter UI
+introspection/
+  email-agent/                # Pi recipe: Gmail assistant, sends gated by a tool_call approval hook
+  multi-research-agent/       # Pi recipe: coordinator + researcher/writer subagents
+  meeting-actionables/        # Pi recipe: meetings -> structured actionables
+.introspection/               # Deployment manifests for the three recipes above
 tests/
   e2e/chat.spec.ts            # Browser user-flow coverage for both templates
   fake-supabase.mjs           # Local auth boundary used only by automated tests
@@ -103,7 +111,7 @@ The four route handlers in each app are deliberately thin adapters around `chat-
 
 - Change runtime labels and runtime names in each app's `runtime-targets.ts` or environment variables.
 - Restyle the shared experience in `packages/chat-core/src/styles.css`, or replace the UI while retaining the session and server layers.
-- Extend tool rendering and HITL controls in `chat-app.tsx` without changing stream transport.
+- Extend tool rendering in `chat-app.tsx` and the HITL experience in `pending-interrupt-panel.tsx` without changing stream transport. While interrupts are pending, the panel replaces the composer; approvals resolve with `{ approved: true }` or `{ approved: false, feedback }`, matching interrupts raised with reason `confirmation` (for example by the email-agent recipe's send-approval hook).
 - Add application data to Supabase when your product needs projects, teams, billing, or domain records. Chat persistence itself does not require another table.
 - Add pagination, rate limits, observability, and deployment-specific duration limits before production scale.
 
