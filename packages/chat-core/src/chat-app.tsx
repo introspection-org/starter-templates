@@ -198,6 +198,8 @@ function ChatComposer({ disabled, running, onCancel, onSend }: {
       <textarea
         aria-label="Message"
         disabled={disabled}
+        // Password managers inject attributes before React loads; don't fail hydration over them.
+        suppressHydrationWarning
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey) {
