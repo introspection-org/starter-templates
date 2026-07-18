@@ -56,6 +56,11 @@ button { color: inherit; }
 .assistant-message h1, .assistant-message h2, .assistant-message h3 { font-size: 17px; margin: 22px 0 8px; }
 .assistant-message p { margin: 8px 0; }
 .assistant-message pre { max-width: 100%; overflow-x: auto; }
+.assistant-message ul, .assistant-message ol { display: grid; gap: 4px; margin: 8px 0; padding-left: 24px; }
+.assistant-message ul { list-style: disc; }
+.assistant-message ol { list-style: decimal; }
+.assistant-message ul ul, .assistant-message ol ul { list-style: circle; }
+.assistant-message blockquote { border-left: 3px solid var(--border); color: var(--muted); margin: 8px 0; padding: 2px 0 2px 12px; }
 .assistant-message table { border-collapse: collapse; display: block; font-size: 14px; margin: 10px 0; max-width: 100%; overflow-x: auto; }
 .assistant-message th, .assistant-message td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
 .assistant-message th { background: var(--hover); font-weight: 600; }
