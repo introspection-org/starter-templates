@@ -24,7 +24,7 @@ Configure workspace targets with server-only JSON:
 INTROSPECTION_WORKSPACES_JSON=[{"key":"coding","label":"Coding Agent","runtime":"coding-agent","icon":"code"},{"key":"research","label":"Research Agent","runtime":"research-agent","icon":"search"}]
 ```
 
-Each `key` must be stable and unique. `runtime` is resolved by the Node SDK, while `label` and `icon` are presentation metadata sent to the browser. If JSON is omitted, the app exposes the single `INTROSPECTION_RUNTIME` target.
+Each `key` must be stable and unique. `runtime` is a stable Runtime slug or group ID routed atomically when the Node SDK runs it, while `label` and `icon` are presentation metadata sent to the browser. If JSON is omitted, the app discovers every Runtime selected by the project API key.
 
 ## Folder structure
 
@@ -61,6 +61,6 @@ Supabase workspace tables, RLS, and Realtime are intentionally not required: Int
 - Add, remove, or reorder entries in `INTROSPECTION_WORKSPACES_JSON`.
 - Extend the `RuntimeTarget` presentation fields for custom icons or descriptions.
 - Customize shared messages, tools, HITL, and layout in `packages/chat-core`.
-- Keep arbitrary runtime names out of client requests; expose only configured target keys.
+- Keep arbitrary Runtime selectors out of client requests; expose only configured target keys.
 
 See the [root architecture guide](../../README.md) for state ownership, stream transport, production notes, and validation commands.

@@ -25,11 +25,12 @@ cp apps/agent-chat/.env.example apps/agent-chat/.env.local
 pnpm dev:chat
 ```
 
-Required configuration:
+Configuration:
 
 ```dotenv
 INTROSPECTION_CP_URL=https://api.staging.introspection.dev
 INTROSPECTION_TOKEN=intro_...
+# Required stable Runtime slug or group ID for Agent Chat:
 INTROSPECTION_RUNTIME=coding-agent
 NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
@@ -37,7 +38,10 @@ NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 
 `INTROSPECTION_PROJECT` is optional when the API key already selects the project. In Supabase, enable email/password authentication and add `http://localhost:3202/auth/callback` or `http://localhost:3203/auth/callback` to the permitted redirect URLs. Use `https://api.introspection.dev` when targeting production.
 
-`INTROSPECTION_RUNTIME` (Agent Chat) and `INTROSPECTION_WORKSPACES_JSON` (Agent Workspace) are now optional pins. Without them, the apps discover the project's active runtimes through the Node SDK (`client.runtimes.list`) and populate the sidebar from what is actually deployed.
+`INTROSPECTION_RUNTIME` is required for Agent Chat. `INTROSPECTION_WORKSPACES_JSON`
+is optional for Agent Workspace; without it, that app discovers the project's
+active Runtimes through the Node SDK (`client.runtimes.list`). Runtime values
+are stable Runtime slugs or group IDs.
 
 ## How a message works
 
@@ -105,11 +109,20 @@ tests/
 docs/images/                  # Real staging-backed screenshots
 ```
 
-The four route handlers in each app are deliberately thin adapters around `chat-core/server`. `runtime-targets.ts` is the allowlist boundary: the browser sends a target key, never an arbitrary runtime name.
+The four route handlers in each app are deliberately thin adapters around `chat-core/server`. `runtime-targets.ts` is the allowlist boundary: the browser sends a target key, never an arbitrary Runtime selector.
+
+The server passes each target's stable Runtime selector (a slug or Runtime group
+id) to `client.runtimes.run(...)`; the Control Plane selects the effective
+Runtime version and deployment atomically. These templates keep the resulting
+Runner capability server-side and expose only same-origin routes. A direct
+browser-to-Data-Plane app should instead have its trusted backend call
+`client.runtimes.delegate(...)` with an explicit minimum scope, then configure
+the browser SDK with delegation auth so the exchange does not send a second
+Runtime selector. Task creation must not supply a `runtime_id`.
 
 ## What to customize
 
-- Change runtime labels and runtime names in each app's `runtime-targets.ts` or environment variables.
+- Change Runtime labels and stable selectors in each app's `runtime-targets.ts` or environment variables.
 - Restyle the shared experience in `packages/chat-core/src/styles.css`, or replace the UI while retaining the session and server layers.
 - Extend tool rendering in `chat-app.tsx` and the HITL experience in `pending-interrupt-panel.tsx` without changing stream transport. While interrupts are pending, the panel replaces the composer; approvals resolve with `{ approved: true }` or `{ approved: false, feedback }`, matching interrupts raised with reason `confirmation` (for example by the email-agent recipe's send-approval hook).
 - Add application data to Supabase when your product needs projects, teams, billing, or domain records. Chat persistence itself does not require another table.

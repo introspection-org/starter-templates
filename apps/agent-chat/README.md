@@ -16,7 +16,7 @@ pnpm install
 pnpm dev:chat -- --port 3202
 ```
 
-Set `INTROSPECTION_TOKEN` to a project API key, configure `INTROSPECTION_RUNTIME`, and add your Supabase URL and publishable key. Enable email/password auth and allow `http://localhost:3202/auth/callback` as a redirect URL.
+Set `INTROSPECTION_TOKEN` to a project API key, set `INTROSPECTION_RUNTIME` to one stable Runtime slug or group ID, and add your Supabase URL and publishable key. Enable email/password auth and allow `http://localhost:3202/auth/callback` as a redirect URL.
 
 ## Folder structure
 
@@ -53,7 +53,7 @@ Supabase is used only for authentication. Chats remain stored as user-scoped Int
 ## Customize it
 
 - Set `INTROSPECTION_AGENT_LABEL` to rename the sidebar runtime.
-- Replace `INTROSPECTION_RUNTIME` with your deployed runtime name.
+- Set `INTROSPECTION_RUNTIME` to the stable Runtime slug or group ID this single-agent app runs.
 - Edit shared UI and tool/HITL rendering in `packages/chat-core/src/chat-app.tsx` and `styles.css`.
 - Add product tables to Supabase only when your application needs domain data beyond chats.
 
