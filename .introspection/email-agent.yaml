@@ -1,5 +1,4 @@
 name: email-agent
-slug: email-agent
 path: introspection/email-agent
 description: Gmail assistant that searches email, drafts replies, and gates every send behind human approval.
 runtime:

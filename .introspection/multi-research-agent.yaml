@@ -1,5 +1,4 @@
 name: multi-research-agent
-slug: multi-research-agent
 path: introspection/multi-research-agent
 description: Multi-agent research team; a coordinator fans out parallel researcher subagents and a writer composes the cited brief.
 runtime:

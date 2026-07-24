@@ -1,5 +1,4 @@
 name: meeting-actionables
-slug: meeting-actionables
 path: introspection/meeting-actionables
 description: Turns meetings (pasted transcripts or Granola) into structured actionables, delivered to Slack or as a Gmail draft.
 runtime:
