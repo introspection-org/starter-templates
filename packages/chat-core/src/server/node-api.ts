@@ -28,10 +28,6 @@ interface RunnerContext {
   close: () => Promise<void>;
 }
 
-const RUNTIME_CACHE_TTL_MS = 60_000;
-const runtimeIdCache = new Map<string, { expiresAt: number; value: Promise<string> }>();
-const runtimeTargetsCache = new Map<string, { expiresAt: number; value: Promise<RuntimeTarget[]> }>();
-
 function runtimeTargetIcon(runtime: { name: string; slug: string }): RuntimeTarget["icon"] {
   const haystack = `${runtime.slug} ${runtime.name}`.toLowerCase();
   if (/\bmail|email|gmail|inbox\b/.test(haystack)) return "mail";
@@ -57,61 +53,38 @@ export interface DiscoverRuntimeTargetsOptions {
 
 /**
  * Discover runtime targets from the platform via `client.runtimes.list`.
- * Active, non-yanked runtimes become sidebar targets keyed by slug, so the
- * browser still only ever sends a target key that the platform itself vouched
- * for. Results are cached briefly to keep route handlers cheap.
+ * Credential-selected, non-yanked Runtime versions become sidebar targets
+ * keyed by slug, so the browser still only ever sends a target key that the
+ * platform itself vouched for.
  */
 export async function discoverNodeRuntimeTargets(options: DiscoverRuntimeTargetsOptions): Promise<RuntimeTarget[]> {
-  const key = JSON.stringify([options.cpUrl, options.project]);
-  const cached = runtimeTargetsCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const pending = (async () => {
-    const client = new IntrospectionClient({
-      token: options.token,
-      advanced: { baseApiUrl: options.cpUrl },
-    });
-    try {
-      const bySlug = new Map<string, RuntimeTarget>();
-      for await (const runtime of client.runtimes.list({
-        project: options.project,
-        only_active: true,
-        exclude_yanked: true,
-        limit: 100,
-      })) {
-        if (bySlug.has(runtime.slug)) continue;
-        bySlug.set(runtime.slug, {
-          key: runtime.slug,
-          label: runtimeTargetLabel(runtime),
-          runtime: runtime.slug,
-          description: runtime.description ?? undefined,
-          icon: runtimeTargetIcon(runtime),
-        });
-      }
-      return [...bySlug.values()].sort((a, b) => a.label.localeCompare(b.label));
-    } finally {
-      await client.shutdown();
+  const client = new IntrospectionClient({
+    token: options.token,
+    advanced: { baseApiUrl: options.cpUrl },
+  });
+  try {
+    const bySlug = new Map<string, RuntimeTarget>();
+    for await (const runtime of client.runtimes.list({
+      project: options.project,
+      limit: 100,
+    })) {
+      if (runtime.yanked_at) continue;
+      if (bySlug.has(runtime.slug)) continue;
+      bySlug.set(runtime.slug, {
+        key: runtime.slug,
+        label: runtimeTargetLabel(runtime),
+        runtime: runtime.slug,
+        description: runtime.description ?? undefined,
+        icon: runtimeTargetIcon(runtime),
+      });
     }
-  })();
-  runtimeTargetsCache.set(key, { expiresAt: Date.now() + RUNTIME_CACHE_TTL_MS, value: pending });
-  pending.catch(() => {
-    if (runtimeTargetsCache.get(key)?.value === pending) runtimeTargetsCache.delete(key);
-  });
-  return pending;
+    return [...bySlug.values()].sort((a, b) => a.label.localeCompare(b.label));
+  } finally {
+    await client.shutdown();
+  }
 }
 
-async function resolveRuntimeId(config: NodeApiConfig, runtimeName: string, client: IntrospectionClient): Promise<string> {
-  const key = JSON.stringify([config.cpUrl, config.project, runtimeName]);
-  const cached = runtimeIdCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const pending = client.runtimes.resolve(runtimeName, config.project).then((runtime) => runtime.id);
-  runtimeIdCache.set(key, { expiresAt: Date.now() + RUNTIME_CACHE_TTL_MS, value: pending });
-  pending.catch(() => {
-    if (runtimeIdCache.get(key)?.value === pending) runtimeIdCache.delete(key);
-  });
-  return pending;
-}
-
-async function openRunner(config: NodeApiConfig, targetKey: string, userId: string): Promise<RunnerContext> {
+async function runRuntime(config: NodeApiConfig, targetKey: string, userId: string): Promise<RunnerContext> {
   const target = config.targets.find((candidate) => candidate.key === targetKey);
   if (!target) throw new Error("Unknown runtime target");
 
@@ -120,8 +93,9 @@ async function openRunner(config: NodeApiConfig, targetKey: string, userId: stri
     advanced: { baseApiUrl: config.cpUrl },
   });
   try {
-    const runtimeId = await resolveRuntimeId(config, target.runtime, client);
-    const runner = await client.runtimes.runById(runtimeId, {
+    const runner = await client.runtimes.run({
+      runtime: target.runtime,
+      project: config.project,
       identity: { user_id: userId },
       ttl_seconds: 900,
     });
@@ -144,7 +118,7 @@ async function withRunner<T>(
   userId: string,
   operation: (runner: Runner) => Promise<T>,
 ): Promise<T> {
-  const context = await openRunner(config, targetKey, userId);
+  const context = await runRuntime(config, targetKey, userId);
   try {
     return await operation(context.runner);
   } finally {
@@ -229,7 +203,7 @@ export async function startNodeRunResponse(
   input: StartNodeRunInput,
   userId: string,
 ): Promise<Response> {
-  const context = await openRunner(config, input.targetKey, userId);
+  const context = await runRuntime(config, input.targetKey, userId);
   try {
     let handle: RunHandle;
     if (!input.taskId) {
@@ -273,7 +247,7 @@ export async function attachNodeRunResponse(
   runId: string,
   userId: string,
 ): Promise<Response> {
-  const context = await openRunner(config, targetKey, userId);
+  const context = await runRuntime(config, targetKey, userId);
   try {
     const task = await context.runner.tasks.get(taskId);
     if (workspaceKey(task) !== targetKey) throw new Error("Task does not belong to this workspace");
